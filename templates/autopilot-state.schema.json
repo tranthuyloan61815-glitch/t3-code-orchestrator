@@ -1,0 +1,886 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "自主编排控制面周期快照",
+  "description": "一个项目周期一份快照；不得持久化提示正文、活动原文、工具输入输出或传输内容。跨记录唯一性与状态迁移由控制面复核。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "revision",
+    "phase",
+    "cycle",
+    "supervisor",
+    "lease",
+    "watchdog",
+    "redaction",
+    "lanes",
+    "circuitBreaker",
+    "gates",
+    "eventLog",
+    "metrics"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "revision": { "$ref": "#/$defs/count" },
+    "phase": { "$ref": "#/$defs/phase" },
+    "cycle": { "$ref": "#/$defs/cycle" },
+    "supervisor": { "$ref": "#/$defs/supervisor" },
+    "lease": { "$ref": "#/$defs/lease" },
+    "watchdog": { "$ref": "#/$defs/watchdog" },
+    "redaction": { "$ref": "#/$defs/redaction" },
+    "lanes": { "type": "array", "items": {"$ref":"#/$defs/lane"}, "minItems": 0, "maxItems": 16, "uniqueItems": true },
+    "circuitBreaker": { "$ref": "#/$defs/circuitBreaker" },
+    "gates": { "$ref": "#/$defs/gates" },
+    "eventLog": { "$ref": "#/$defs/eventLog" },
+    "metrics": { "$ref": "#/$defs/metrics" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": {"phase":{"enum":["CIRCUIT_OPEN"]}} },
+      "then": {
+        "properties": {
+          "circuitBreaker": { "properties": {"open":{"const":true}} },
+          "watchdog": { "anyOf": [{"properties":{"enabled":{"const":false}}},{"properties":{"pausePending":{"const":true}}}] }
+        }
+      },
+      "else": {
+        "properties": {
+          "circuitBreaker": { "properties": {"open":{"const":false}} },
+          "watchdog": { "properties": {"pausePending":{"const":false}} }
+        }
+      }
+    },
+    {
+      "if": { "properties": {"watchdog":{"properties":{"enabled":{"const":true}}}} },
+      "then": { "properties": {"cycle":{"properties":{"watchdogAuthorized":{"const":true}}}} }
+    },
+    { "if": {"properties":{"phase":{"enum":["IDLE"]}}}, "then": {"properties":{"lanes":{"maxItems":0}}} },
+    {
+      "if": {
+        "properties": {
+          "phase": {
+            "enum": [
+              "READY_TO_DISPATCH",
+              "EXECUTING_LANES",
+              "HANDOFF_RELAY",
+              "SERIAL_CHECK_GATE",
+              "SUPERVISOR_SMOKE",
+              "LOCAL_COMMIT",
+              "CYCLE_DONE"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "cycle": { "properties": {"admission":{"const":"VERIFIED"},"titleRoute":{"enum":["NON_CODEX","DISABLED"]}} },
+          "supervisor": {
+            "properties": {
+              "nonPirtenVerified": { "const": true },
+              "delegationAuthorized": { "const": true },
+              "capabilitiesVerified": { "const": true }
+            }
+          },
+          "redaction": {
+            "properties": {
+              "layer1": {
+                "properties": {
+                  "preToolUseTrusted": { "const": true },
+                  "denyProbePassed": { "const": true },
+                  "sandboxVerified": { "const": true }
+                }
+              },
+              "layer2": {
+                "properties": {
+                  "repositoryScanned": { "const": true },
+                  "dispatchScanned": { "const": true },
+                  "registryVerified": { "const": true }
+                }
+              },
+              "layer3": {
+                "properties": {
+                  "httpVerified": { "const": true },
+                  "websocketVerified": { "const": true },
+                  "historyVerified": { "const": true },
+                  "routeVerified": { "const": true },
+                  "policyPinned": { "const": true }
+                }
+              }
+            }
+          },
+          "lanes": { "minItems": 1 }
+        }
+      }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["SERIAL_CHECK_GATE","SUPERVISOR_SMOKE","LOCAL_COMMIT","CYCLE_DONE"]}} },
+      "then": {
+        "properties": {
+          "lanes": { "items": {"properties":{"status":{"const":"RETIRED"}}} },
+          "metrics": { "properties": {"running":{"const":0}} }
+        }
+      }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["SERIAL_CHECK_GATE"]}} },
+      "then": { "properties": {"lease":{"properties":{"exclusive":{"const":"CHECK"}}}} }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["SUPERVISOR_SMOKE"]}} },
+      "then": { "properties": {"lease":{"properties":{"exclusive":{"const":"SMOKE"}}}} }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["LOCAL_COMMIT"]}} },
+      "then": { "properties": {"lease":{"properties":{"exclusive":{"const":"COMMIT"}}}} }
+    },
+    {
+      "if": {
+        "properties": { "phase": {"enum":["IDLE","PLANNING","READY_TO_DISPATCH","EXECUTING_LANES","HANDOFF_RELAY","CYCLE_DONE"]} }
+      },
+      "then": { "properties": {"lease":{"properties":{"exclusive":{"const":"NONE"}}}} }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["SUPERVISOR_SMOKE","LOCAL_COMMIT","CYCLE_DONE"]}} },
+      "then": {
+        "properties": {
+          "gates": {
+            "properties": { "writeAudit": {"const":"PASS"}, "build": {"const":"PASS"}, "checkedTree": {"$ref":"#/$defs/digest"} }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["LOCAL_COMMIT","CYCLE_DONE"]}} },
+      "then": { "properties": {"gates":{"properties":{"smoke":{"const":"PASS"}}}} }
+    },
+    {
+      "if": { "properties": {"gates":{"properties":{"commit":{"const":"COMMITTED"}}}} },
+      "then": { "properties": {"cycle":{"properties":{"commitAuthorized":{"const":true}}}} }
+    },
+    {
+      "if": { "properties": {"phase":{"enum":["CYCLE_DONE"]}} },
+      "then": {
+        "properties": {
+          "watchdog": { "properties": {"enabled":{"const":false}} },
+          "gates": { "properties": {"commit":{"enum":["COMMITTED","SKIPPED"]}} },
+          "eventLog": { "properties": {"pendingEffects":{"maxItems":0}} }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "phase": { "enum": ["READY_TO_DISPATCH","EXECUTING_LANES","HANDOFF_RELAY","SERIAL_CHECK_GATE","SUPERVISOR_SMOKE"] }
+        }
+      },
+      "then": { "properties": {"watchdog":{"properties":{"enabled":{"const":true}}}} }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "description": "本地不透明标识。不得承载正文、身份或认证数据。"
+    },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "time": { "type": "string", "format": "date-time", "pattern": "Z$", "description": "统一使用 UTC。" },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64 },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!.*[\\u007f])(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))(?!.*(?:^|/)\\s)(?!.*[.\\s](?:/|$))[^/:*?\"<>|\\\\\\u0000-\\u001f]+(?:/[^/:*?\"<>|\\\\\\u0000-\\u001f]+)*$",
+      "description": "仅规范化仓库相对路径；文件身份、别名和跨路互斥还须运行时校验。"
+    },
+    "phase": {
+      "enum": [
+        "IDLE",
+        "PLANNING",
+        "READY_TO_DISPATCH",
+        "EXECUTING_LANES",
+        "HANDOFF_RELAY",
+        "SERIAL_CHECK_GATE",
+        "SUPERVISOR_SMOKE",
+        "LOCAL_COMMIT",
+        "CYCLE_DONE",
+        "CIRCUIT_OPEN"
+      ]
+    },
+    "cycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cycleId",
+        "projectId",
+        "environmentId",
+        "baseRevision",
+        "planDigest",
+        "policyVersion",
+        "createdAt",
+        "updatedAt",
+        "deadline",
+        "parallelism",
+        "fixRounds",
+        "maxFixRounds",
+        "commitAuthorized",
+        "watchdogAuthorized",
+        "autoCompactTokenLimit",
+        "titleRoute",
+        "admission"
+      ],
+      "properties": {
+        "cycleId": { "$ref": "#/$defs/id" },
+        "projectId": { "$ref": "#/$defs/id" },
+        "environmentId": { "$ref": "#/$defs/id" },
+        "baseRevision": { "$ref": "#/$defs/id" },
+        "planDigest": { "$ref": "#/$defs/digest" },
+        "policyVersion": { "$ref": "#/$defs/id" },
+        "createdAt": { "$ref": "#/$defs/time" },
+        "updatedAt": { "$ref": "#/$defs/time" },
+        "deadline": { "$ref": "#/$defs/time" },
+        "parallelism": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "fixRounds": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "maxFixRounds": { "const": 2 },
+        "commitAuthorized": { "type": "boolean" },
+        "watchdogAuthorized": { "type": "boolean" },
+        "autoCompactTokenLimit": { "const": 1000000 },
+        "titleRoute": { "enum": ["NON_CODEX","DISABLED","UNVERIFIED"] },
+        "admission": { "enum": ["PENDING","VERIFIED","BLOCKED"] }
+      }
+    },
+    "supervisor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parentThreadId",
+        "threadId",
+        "taskId",
+        "runId",
+        "providerInstanceId",
+        "model",
+        "nonPirtenVerified",
+        "delegationAuthorized",
+        "capabilitiesVerified"
+      ],
+      "properties": {
+        "parentThreadId": { "$ref": "#/$defs/id" },
+        "threadId": { "$ref": "#/$defs/id" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "runId": { "$ref": "#/$defs/id" },
+        "providerInstanceId": { "enum": ["antigravity","acpRegistry_dsh"] },
+        "model": { "$ref": "#/$defs/id" },
+        "nonPirtenVerified": { "type": "boolean" },
+        "delegationAuthorized": { "type": "boolean" },
+        "capabilitiesVerified": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"providerInstanceId":{"const":"antigravity"}} },
+          "then": {
+            "properties": {
+              "model": {
+                "enum": [
+                  "gemini-pro-orchestrator-neon",
+                  "gemini-pro-orchestrator",
+                  "gemini-4-neon",
+                  "gemini-4-carbon",
+                  "gemini-helium",
+                  "claude-opus-5-5",
+                  "claude-sonnet-5-5"
+                ]
+              }
+            }
+          },
+          "else": { "properties": {"model":{"enum":["DeepSeek-V4-Pro","DeepSeek-V41-Flash"]}} }
+        }
+      ]
+    },
+    "lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerThreadId", "fence", "expiresAt", "exclusive"],
+      "properties": {
+        "ownerThreadId": { "$ref": "#/$defs/id" },
+        "fence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "expiresAt": { "$ref": "#/$defs/time" },
+        "exclusive": { "enum": ["NONE","CHECK","SMOKE","COMMIT"] }
+      }
+    },
+    "watchdog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheduledTaskId",
+        "enabled",
+        "pausePending",
+        "bindToCurrentThread",
+        "freshSession",
+        "sendMode",
+        "schedule",
+        "nextRunAt",
+        "lastReconciledAt",
+        "staleAfterMs",
+        "lastWakeId"
+      ],
+      "properties": {
+        "scheduledTaskId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "enabled": { "type": "boolean" },
+        "pausePending": { "type": "boolean" },
+        "bindToCurrentThread": { "const": true },
+        "freshSession": { "const": false },
+        "sendMode": { "const": "queue" },
+        "schedule": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "everyMs"],
+              "properties": { "type": {"const":"interval"}, "everyMs": {"type":"integer","minimum":60000,"maximum":9007199254740991} }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "runAt"],
+              "properties": { "type": {"const":"once"}, "runAt": {"$ref":"#/$defs/time"} }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "timeOfDay"],
+              "properties": {
+                "type": { "const": "fixed_time" },
+                "timeOfDay": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "verifiedSource"],
+              "properties": { "type": {"const":"webhook"}, "verifiedSource": {"const":true} }
+            }
+          ]
+        },
+        "nextRunAt": { "anyOf": [{"$ref":"#/$defs/time"},{"type":"null"}] },
+        "lastReconciledAt": { "anyOf": [{"$ref":"#/$defs/time"},{"type":"null"}] },
+        "staleAfterMs": { "type": "integer", "minimum": 60000, "maximum": 9007199254740991 },
+        "lastWakeId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"enabled":{"const":true}} },
+          "then": { "properties": {"scheduledTaskId":{"$ref":"#/$defs/id"}} }
+        },
+        { "if": {"properties":{"pausePending":{"const":true}}}, "then": {"properties":{"enabled":{"const":true}}} }
+      ]
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policyDigest", "layer1", "layer2", "layer3"],
+      "properties": {
+        "policyDigest": { "$ref": "#/$defs/digest" },
+        "layer1": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["preToolUseTrusted", "denyProbePassed", "sandboxVerified"],
+          "properties": {
+            "preToolUseTrusted": { "type": "boolean" },
+            "denyProbePassed": { "type": "boolean" },
+            "sandboxVerified": { "type": "boolean" }
+          }
+        },
+        "layer2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repositoryScanned", "dispatchScanned", "registryVerified"],
+          "properties": {
+            "repositoryScanned": { "type": "boolean" },
+            "dispatchScanned": { "type": "boolean" },
+            "registryVerified": { "type": "boolean" }
+          }
+        },
+        "layer3": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "httpVerified",
+            "websocketVerified",
+            "historyVerified",
+            "routeVerified",
+            "replacementApproved",
+            "policyPinned"
+          ],
+          "properties": {
+            "mode": { "enum": ["block-locally","deterministic-redact"] },
+            "httpVerified": { "type": "boolean" },
+            "websocketVerified": { "type": "boolean" },
+            "historyVerified": { "type": "boolean" },
+            "routeVerified": { "type": "boolean" },
+            "replacementApproved": { "type": "boolean" },
+            "policyPinned": { "type": "boolean" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": {"mode":{"const":"deterministic-redact"}} },
+              "then": { "properties": {"replacementApproved":{"const":true},"policyPinned":{"const":true}} }
+            }
+          ]
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "assistantTurns",
+        "inputTokens",
+        "userTurns",
+        "toolCalls",
+        "handoffStatus",
+        "stage",
+        "measuredAt",
+        "contextHeadroom"
+      ],
+      "properties": {
+        "calls": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] },
+        "assistantTurns": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] },
+        "inputTokens": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] },
+        "userTurns": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] },
+        "toolCalls": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] },
+        "handoffStatus": { "enum": ["ok","warn","rotate_required",null] },
+        "stage": { "enum": ["UNKNOWN","NORMAL","WARN_75","RELAY_85","HARD_STOP"] },
+        "measuredAt": { "anyOf": [{"$ref":"#/$defs/time"},{"type":"null"}] },
+        "contextHeadroom": { "anyOf": [{"$ref":"#/$defs/count"},{"type":"null"}] }
+      },
+      "description": "保留最后可信快照，缺测标 UNKNOWN。达到阈值不允许回退，硬限以上保留实际计数用于违规审计。",
+      "allOf": [
+        {
+          "if": { "not": {"properties":{"stage":{"const":"UNKNOWN"}}} },
+          "then": {
+            "properties": {
+              "calls": { "$ref": "#/$defs/count" },
+              "assistantTurns": { "$ref": "#/$defs/count" },
+              "inputTokens": { "$ref": "#/$defs/count" },
+              "userTurns": { "$ref": "#/$defs/count" },
+              "toolCalls": { "$ref": "#/$defs/count" },
+              "handoffStatus": { "enum": ["ok","warn","rotate_required"] },
+              "measuredAt": { "$ref": "#/$defs/time" },
+              "contextHeadroom": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        {
+          "if": { "properties": {"stage":{"const":"NORMAL"}} },
+          "then": {
+            "properties": {
+              "calls": { "type": "integer", "minimum": 0, "maximum": 74 },
+              "assistantTurns": { "type": "integer", "minimum": 0, "maximum": 74 },
+              "inputTokens": { "type": "integer", "minimum": 0, "maximum": 187499 }
+            },
+            "allOf": [{"properties":{"handoffStatus":{"const":"ok"}}}]
+          }
+        },
+        {
+          "if": { "properties": {"stage":{"const":"WARN_75"}} },
+          "then": {
+            "properties": {
+              "calls": { "type": "integer", "minimum": 0, "maximum": 84 },
+              "assistantTurns": { "type": "integer", "minimum": 0, "maximum": 84 },
+              "inputTokens": { "type": "integer", "minimum": 0, "maximum": 212499 }
+            },
+            "allOf": [
+              { "properties": {"handoffStatus":{"enum":["ok","warn"]}} },
+              {
+                "anyOf": [
+                  { "properties": {"handoffStatus":{"const":"warn"}} },
+                  {
+                    "anyOf": [
+                      { "properties": {"calls":{"type":"integer","minimum":75,"maximum":9007199254740991}} },
+                      { "properties": {"assistantTurns":{"type":"integer","minimum":75,"maximum":9007199254740991}} },
+                      { "properties": {"inputTokens":{"type":"integer","minimum":187500,"maximum":9007199254740991}} }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": { "properties": {"stage":{"const":"RELAY_85"}} },
+          "then": {
+            "properties": {
+              "calls": { "type": "integer", "minimum": 0, "maximum": 99 },
+              "assistantTurns": { "type": "integer", "minimum": 0, "maximum": 99 },
+              "inputTokens": { "type": "integer", "minimum": 0, "maximum": 249999 }
+            },
+            "allOf": [
+              { "not": {"properties":{"handoffStatus":{"const":"rotate_required"}}} },
+              {
+                "anyOf": [
+                  { "properties": {"calls":{"type":"integer","minimum":85,"maximum":9007199254740991}} },
+                  { "properties": {"assistantTurns":{"type":"integer","minimum":85,"maximum":9007199254740991}} },
+                  { "properties": {"inputTokens":{"type":"integer","minimum":212500,"maximum":9007199254740991}} }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": { "properties": {"stage":{"const":"HARD_STOP"}} },
+          "then": {
+            "anyOf": [
+              { "properties": {"handoffStatus":{"const":"rotate_required"}} },
+              {
+                "anyOf": [
+                  { "properties": {"calls":{"type":"integer","minimum":100,"maximum":9007199254740991}} },
+                  { "properties": {"assistantTurns":{"type":"integer","minimum":100,"maximum":9007199254740991}} },
+                  { "properties": {"inputTokens":{"type":"integer","minimum":250000,"maximum":9007199254740991}} }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clientRequestId", "kind", "taskId", "runId", "status"],
+      "properties": {
+        "clientRequestId": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["DISPATCH","FOLLOWUP","RELAY"] },
+        "taskId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "runId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "status": { "enum": ["INTENT","SENT","SETTLED","UNCERTAIN","CANCEL_REQUESTED","CANCELLED"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"status":{"enum":["SENT","SETTLED","CANCEL_REQUESTED","CANCELLED"]}} },
+          "then": { "properties": {"taskId":{"$ref":"#/$defs/id"}} }
+        },
+        { "if": {"properties":{"status":{"const":"SETTLED"}}}, "then": {"properties":{"runId":{"$ref":"#/$defs/id"}}} }
+      ]
+    },
+    "cursors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "activity", "pendingRead", "seenDigest", "lastEventAt"],
+      "properties": {
+        "messages": { "type": "integer", "minimum": -1, "maximum": 9007199254740991 },
+        "activity": { "type": "integer", "minimum": -1, "maximum": 9007199254740991 },
+        "pendingRead": { "type": "boolean" },
+        "seenDigest": { "anyOf": [{"$ref":"#/$defs/digest"},{"type":"null"}] },
+        "lastEventAt": { "anyOf": [{"$ref":"#/$defs/time"},{"type":"null"}] }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sameSession",
+        "compacted",
+        "historyModified",
+        "automationFailed",
+        "evidenceComplete",
+        "originVerified",
+        "writeAudit",
+        "engineering",
+        "sessionVerdict",
+        "reportDigest"
+      ],
+      "properties": {
+        "sameSession": { "anyOf": [{"type":"boolean"},{"type":"null"}] },
+        "compacted": { "anyOf": [{"type":"boolean"},{"type":"null"}] },
+        "historyModified": { "anyOf": [{"type":"boolean"},{"type":"null"}] },
+        "automationFailed": { "anyOf": [{"type":"boolean"},{"type":"null"}] },
+        "evidenceComplete": { "type": "boolean" },
+        "originVerified": { "type": "boolean" },
+        "writeAudit": { "enum": ["PENDING","PASS","FAIL"] },
+        "engineering": { "enum": ["PENDING","PASS","FAIL"] },
+        "sessionVerdict": { "enum": ["PENDING","PASS","NEED_SECOND_TURN","HANDOFF_NOW","BLOCK_VIOLATION"] },
+        "reportDigest": { "anyOf": [{"$ref":"#/$defs/digest"},{"type":"null"}] }
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "reportDigest", "audit", "oldStopped", "deltaHash", "approvedAt"],
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "reportDigest": { "$ref": "#/$defs/digest" },
+        "audit": { "const": "PASS" },
+        "oldStopped": { "const": true },
+        "deltaHash": { "anyOf": [{"$ref":"#/$defs/digest"},{"type":"null"}] },
+        "approvedAt": { "$ref": "#/$defs/time" }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attemptId",
+        "predecessorId",
+        "taskHash",
+        "childThreadId",
+        "sessionRef",
+        "deliveries",
+        "cursors",
+        "budget",
+        "evidence",
+        "handoff",
+        "status"
+      ],
+      "properties": {
+        "attemptId": { "$ref": "#/$defs/id" },
+        "predecessorId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "taskHash": { "$ref": "#/$defs/digest" },
+        "childThreadId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "sessionRef": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "deliveries": { "type": "array", "items": {"$ref":"#/$defs/delivery"}, "minItems": 1, "maxItems": 16, "uniqueItems": true },
+        "cursors": { "$ref": "#/$defs/cursors" },
+        "budget": { "$ref": "#/$defs/budget" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "handoff": { "anyOf": [{"$ref":"#/$defs/handoff"},{"type":"null"}] },
+        "status": { "enum": ["RESERVED","ACTIVE","CLOSING","STOPPING","HANDED_OFF","RETIRED","FROZEN"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"status":{"const":"HANDED_OFF"}} },
+          "then": { "properties": {"handoff":{"$ref":"#/$defs/handoff"}} }
+        },
+        {
+          "if": { "properties": {"status":{"enum":["ACTIVE","CLOSING","HANDED_OFF","RETIRED"]}} },
+          "then": {
+            "properties": {
+              "childThreadId": { "$ref": "#/$defs/id" },
+              "sessionRef": { "$ref": "#/$defs/id" },
+              "budget": { "properties": {"stage":{"not":{"const":"UNKNOWN"}}} }
+            }
+          }
+        },
+        {
+          "if": { "properties": {"status":{"const":"ACTIVE"}} },
+          "then": { "properties": {"budget":{"properties":{"stage":{"const":"NORMAL"}}}} }
+        },
+        {
+          "if": { "properties": {"status":{"const":"RETIRED"}} },
+          "then": {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "evidenceComplete": { "const": true },
+                  "engineering": { "const": "PASS" },
+                  "writeAudit": { "const": "PASS" },
+                  "reportDigest": { "$ref": "#/$defs/digest" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": {"evidence":{"properties":{"sessionVerdict":{"const":"PASS"}}}} },
+          "then": {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "sameSession": { "const": true },
+                  "compacted": { "const": false },
+                  "historyModified": { "const": false },
+                  "automationFailed": { "const": false },
+                  "evidenceComplete": { "const": true },
+                  "originVerified": { "const": true }
+                }
+              },
+              "budget": {
+                "properties": { "userTurns": {"type":"integer","minimum":2,"maximum":9007199254740991}, "stage": {"const":"NORMAL"} }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "laneId",
+        "scope",
+        "scopeDigest",
+        "isolation",
+        "providerInstanceId",
+        "provider",
+        "model",
+        "reasoningEffort",
+        "status",
+        "deadline",
+        "currentAttemptId",
+        "attempts"
+      ],
+      "properties": {
+        "laneId": { "$ref": "#/$defs/id" },
+        "scope": { "type": "array", "items": {"$ref":"#/$defs/path"}, "minItems": 1, "maxItems": 100, "uniqueItems": true },
+        "scopeDigest": { "$ref": "#/$defs/digest" },
+        "isolation": { "enum": ["shared","worktree"] },
+        "providerInstanceId": { "const": "codex" },
+        "provider": { "const": "pirten" },
+        "model": { "const": "gpt-6.3-astra" },
+        "reasoningEffort": { "const": "ultra" },
+        "status": { "enum": ["RESERVED","RUNNING","CLOSING","RELAY_PENDING","RETIRED","FROZEN"] },
+        "deadline": { "$ref": "#/$defs/time" },
+        "currentAttemptId": { "$ref": "#/$defs/id" },
+        "attempts": { "type": "array", "items": {"$ref":"#/$defs/attempt"}, "minItems": 1, "maxItems": 100, "uniqueItems": true }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"status":{"const":"RETIRED"}} },
+          "then": {
+            "properties": {
+              "attempts": {
+                "items": { "properties": {"status":{"enum":["RETIRED","HANDED_OFF"]}} },
+                "contains": { "properties": {"status":{"const":"RETIRED"}} },
+                "minContains": 1,
+                "maxContains": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "circuitBreaker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["open", "reason", "openedAt", "affectedLaneId", "manualResetRequired"],
+      "properties": {
+        "open": { "type": "boolean" },
+        "reason": {
+          "enum": [
+            null,
+            "HTTP_403",
+            "HTTP_400",
+            "TRANSPORT",
+            "DISPATCH",
+            "CONTINUATION",
+            "POLICY",
+            "LOCAL_BLOCK",
+            "SCOPE",
+            "HISTORY",
+            "ROUTE",
+            "EVIDENCE",
+            "TIMEOUT",
+            "STATE",
+            "FIX_LIMIT",
+            "GATE",
+            "AUTHORIZATION",
+            "SCHEDULE"
+          ]
+        },
+        "openedAt": { "anyOf": [{"$ref":"#/$defs/time"},{"type":"null"}] },
+        "affectedLaneId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "manualResetRequired": { "type": "boolean" }
+      },
+      "if": { "properties": {"open":{"const":true}} },
+      "then": {
+        "properties": { "reason": {"type":"string"}, "openedAt": {"$ref":"#/$defs/time"}, "manualResetRequired": {"const":true} }
+      },
+      "else": {
+        "properties": {
+          "reason": { "const": null },
+          "openedAt": { "const": null },
+          "affectedLaneId": { "const": null },
+          "manualResetRequired": { "const": false }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "started",
+        "running",
+        "terminated",
+        "passed",
+        "missingEvidence",
+        "hardViolations",
+        "relays",
+        "duplicatesPrevented",
+        "duplicateDispatches",
+        "localBlocks",
+        "redactedFields",
+        "passRate"
+      ],
+      "properties": {
+        "started": { "$ref": "#/$defs/count" },
+        "running": { "$ref": "#/$defs/count" },
+        "terminated": { "$ref": "#/$defs/count" },
+        "passed": { "$ref": "#/$defs/count" },
+        "missingEvidence": { "$ref": "#/$defs/count" },
+        "hardViolations": { "$ref": "#/$defs/count" },
+        "relays": { "$ref": "#/$defs/count" },
+        "duplicatesPrevented": { "$ref": "#/$defs/count" },
+        "duplicateDispatches": { "$ref": "#/$defs/count" },
+        "localBlocks": { "$ref": "#/$defs/count" },
+        "redactedFields": { "$ref": "#/$defs/count" },
+        "passRate": { "anyOf": [{"type":"number","minimum":0,"maximum":1},{"type":"null"}] }
+      },
+      "if": { "properties": {"terminated":{"const":0}} },
+      "then": { "properties": {"passed":{"const":0},"passRate":{"const":null}} },
+      "else": { "properties": {"passRate":{"type":"number"}} }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["writeAudit", "build", "smoke", "checkedTree", "commit", "commitId"],
+      "properties": {
+        "writeAudit": { "enum": ["PENDING","PASS","FAIL"] },
+        "build": { "enum": ["PENDING","PASS","FAIL"] },
+        "smoke": { "enum": ["PENDING","PASS","FAIL"] },
+        "checkedTree": { "anyOf": [{"$ref":"#/$defs/digest"},{"type":"null"}] },
+        "commit": { "enum": ["PENDING","COMMITTED","SKIPPED","FAILED"] },
+        "commitId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": {"commit":{"const":"COMMITTED"}} },
+          "then": { "properties": {"commitId":{"$ref":"#/$defs/id"}} }
+        },
+        {
+          "if": { "not": {"properties":{"commit":{"const":"COMMITTED"}}} },
+          "then": { "properties": {"commitId":{"const":null}} }
+        }
+      ]
+    },
+    "eventLog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journalPosition", "journalDigest", "lastEventId", "pendingEffects"],
+      "properties": {
+        "journalPosition": { "type": "integer", "minimum": -1, "maximum": 9007199254740991 },
+        "journalDigest": { "anyOf": [{"$ref":"#/$defs/digest"},{"type":"null"}] },
+        "lastEventId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+        "pendingEffects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["effectId", "kind", "laneId", "fence", "createdAt", "status"],
+            "properties": {
+              "effectId": { "$ref": "#/$defs/id" },
+              "kind": { "enum": ["READ","DISPATCH","SEND","CANCEL","SCHEDULE","PAUSE","BUILD","SMOKE","COMMIT"] },
+              "laneId": { "anyOf": [{"$ref":"#/$defs/id"},{"type":"null"}] },
+              "fence": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "createdAt": { "$ref": "#/$defs/time" },
+              "status": { "enum": ["INTENT","UNCERTAIN"] }
+            }
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

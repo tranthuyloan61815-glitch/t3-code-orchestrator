@@ -1,0 +1,1018 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "T3 Code 可视化工作流蓝图",
+  "description": "版本 1，描述可编辑的设计意图。实例能力、授权、路径身份、图语义与执行证据另行检查；不得写入会话活动、认证材料或运行许可。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "tags", "variables", "supervisor", "guardrails", "canvas", "nodes", "edges"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "$ref": "#/$defs/name" },
+    "description": { "type": "string", "minLength": 0, "maxLength": 2048 },
+    "tags": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" }
+    },
+    "variables": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/variable" }
+    },
+    "supervisor": { "$ref": "#/$defs/target" },
+    "guardrails": { "$ref": "#/$defs/guardrails" },
+    "canvas": { "$ref": "#/$defs/canvas" },
+    "nodes": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 512,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/node" },
+      "contains": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "const": "Trigger" }
+        }
+      },
+      "minContains": 1,
+      "maxContains": 1
+    },
+    "edges": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2048,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/edge" }
+    },
+    "extensions": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/scalar" }
+    }
+  },
+  "if": {
+    "type": "object",
+    "required": ["guardrails"],
+    "properties": {
+      "guardrails": {
+        "type": "object",
+        "required": ["profile"],
+        "properties": {
+          "profile": { "const": "pirten-autopilot-v1" }
+        }
+      }
+    }
+  },
+  "then": {
+    "type": "object",
+    "properties": {
+      "supervisor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "providerInstanceId": { "const": "antigravity" },
+              "model": {
+                "enum": [
+                  "gemini-pro-orchestrator-neon",
+                  "gemini-pro-orchestrator",
+                  "gemini-4-neon",
+                  "gemini-4-carbon",
+                  "gemini-helium",
+                  "claude-opus-5-5",
+                  "claude-sonnet-5-5"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "providerInstanceId": { "const": "acpRegistry_dsh" },
+              "model": {
+                "enum": ["DeepSeek-V4-Pro", "DeepSeek-V41-Flash"]
+              }
+            }
+          }
+        ]
+      },
+      "guardrails": {
+        "type": "object",
+        "properties": {
+          "redaction": {
+            "type": "object",
+            "properties": {
+              "layer1": { "const": true },
+              "layer2": { "const": true },
+              "layer3": { "const": true }
+            }
+          },
+          "watchdog": {
+            "type": "object",
+            "properties": {
+              "enabled": { "const": true }
+            }
+          }
+        }
+      },
+      "nodes": {
+        "type": "array",
+        "contains": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "Worker" }
+          }
+        },
+        "minContains": 1,
+        "maxContains": 16,
+        "items": {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "const": "Worker" }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "providerInstanceId": { "const": "codex" },
+              "model": { "const": "gpt-6.3-astra" },
+              "options": {
+                "const": { "reasoningEffort": "ultra" }
+              },
+              "pirtenGuard": {
+                "type": "object",
+                "properties": {
+                  "mode": { "const": "enforce" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "type": "object",
+    "properties": {
+      "nodes": {
+        "type": "array",
+        "items": {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "const": "Worker" }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "pirtenGuard": {
+                "type": "object",
+                "properties": {
+                  "mode": { "const": "non-pirten" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$", "description": "稳定标识，仅用于引用，不含正文。" },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+      "not": {
+        "enum": ["constructor", "prototype"]
+      },
+      "description": "变量、选项或扩展键。"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S" },
+    "scalar": {
+      "oneOf": [
+        { "type": "string", "minLength": 0, "maxLength": 2048 },
+        { "type": "number", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+        { "type": "boolean" }
+      ]
+    },
+    "variable": {
+      "description": "声明变量的类型与是否必填。未提供默认值时在启动表单绑定。",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "required"],
+          "properties": {
+            "type": { "const": "string" },
+            "required": { "type": "boolean" },
+            "default": { "type": "string", "minLength": 0, "maxLength": 2048 },
+            "label": { "$ref": "#/$defs/name" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "required"],
+          "properties": {
+            "type": { "const": "number" },
+            "required": { "type": "boolean" },
+            "default": { "type": "number", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+            "label": { "$ref": "#/$defs/name" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "required"],
+          "properties": {
+            "type": { "const": "boolean" },
+            "required": { "type": "boolean" },
+            "default": { "type": "boolean" },
+            "label": { "$ref": "#/$defs/name" }
+          }
+        }
+      ]
+    },
+    "versionedRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "version": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "minimum": -1000000, "maximum": 1000000 },
+        "y": { "type": "number", "minimum": -1000000, "maximum": 1000000 }
+      }
+    },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["viewport", "groups"],
+      "properties": {
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "zoom"],
+          "properties": {
+            "x": { "type": "number", "minimum": -1000000, "maximum": 1000000 },
+            "y": { "type": "number", "minimum": -1000000, "maximum": 1000000 },
+            "zoom": { "type": "number", "minimum": 0.05, "maximum": 8 }
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/group" }
+        }
+      },
+      "description": "坐标统一为画布世界坐标；显示时再套用视口变换。"
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "position", "width", "height", "collapsed"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "position": { "$ref": "#/$defs/point" },
+        "width": { "type": "number", "minimum": 1, "maximum": 1000000 },
+        "height": { "type": "number", "minimum": 1, "maximum": 1000000 },
+        "collapsed": { "type": "boolean" }
+      }
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!.*[\\u007f])(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))(?!.*(?:^|/)\\s)(?!.*[.\\s](?:/|$))[^/:*?\"<>|\\\\\\u0000-\\u001f]+(?:/[^/:*?\"<>|\\\\\\u0000-\\u001f]+)*$",
+      "description": "仓库相对路径，以正斜杠分隔。规范化、实际文件身份与跨节点互斥由引擎检查。"
+    },
+    "scope": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/path" }
+    },
+    "options": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string", "minLength": 1, "maxLength": 256 },
+          { "type": "boolean" }
+        ]
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["providerInstanceId", "model", "options"],
+      "properties": {
+        "providerInstanceId": { "$ref": "#/$defs/id" },
+        "model": { "$ref": "#/$defs/id" },
+        "options": { "$ref": "#/$defs/options" }
+      }
+    },
+    "budgetPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calls", "assistantTurns", "inputTokens", "timeoutMs"],
+      "properties": {
+        "calls": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "assistantTurns": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "inputTokens": { "type": "integer", "minimum": 1, "maximum": 250000 },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 }
+      },
+      "description": "每次尝试的硬上限，只能收紧；按最早达到的指标及有效窗口提前停。"
+    },
+    "retryPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["onEngineeringFailure", "maxCorrections", "automationRetries"],
+      "properties": {
+        "onEngineeringFailure": {
+          "enum": ["stop", "request-rework", "self-correct"]
+        },
+        "maxCorrections": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "automationRetries": { "const": 0 }
+      },
+      "if": {
+        "type": "object",
+        "required": ["onEngineeringFailure"],
+        "properties": {
+          "onEngineeringFailure": { "const": "self-correct" }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "maxCorrections": { "type": "integer", "minimum": 1, "maximum": 2 }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "maxCorrections": { "const": 0 }
+        }
+      },
+      "description": "纠偏仅针对可复现工程失败，不重发任务。"
+    },
+    "pirtenGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "enum": ["enforce", "non-pirten", "control"]
+        }
+      },
+      "description": "执行路由声明，不是许可。非受管路由仍需证明，控制节点不发起模型调用。"
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer1", "layer2", "layer3", "mode"],
+      "properties": {
+        "layer1": { "type": "boolean" },
+        "layer2": { "type": "boolean" },
+        "layer3": { "type": "boolean" },
+        "mode": {
+          "enum": ["block-locally", "deterministic-redact"]
+        }
+      },
+      "description": "关闭任一层仅可离线建模。实际运行要求三层独立证据；替换策略另需授权。"
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "maxParallelism", "serialGates", "redaction", "maxFixRounds", "circuitBreaker", "watchdog"],
+      "properties": {
+        "profile": {
+          "enum": ["general", "pirten-autopilot-v1"]
+        },
+        "maxParallelism": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "serialGates": {
+          "const": ["CHECK", "SMOKE", "COMMIT"]
+        },
+        "redaction": { "$ref": "#/$defs/redaction" },
+        "maxFixRounds": { "const": 2 },
+        "circuitBreaker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["failureThreshold", "freezeReservations", "pauseSchedule", "cancelInFlight", "reset"],
+          "properties": {
+            "failureThreshold": { "const": 1 },
+            "freezeReservations": { "const": true },
+            "pauseSchedule": { "const": true },
+            "cancelInFlight": { "const": true },
+            "reset": { "const": "manual-new-cycle" }
+          }
+        },
+        "watchdog": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "everyMs"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "everyMs": { "type": "integer", "minimum": 60000, "maximum": 86400000 }
+          }
+        }
+      },
+      "description": "通用设计可选择其他已证实的提供商。自主快照版本 1 仅接收固定目标及全部防线开启的工程泳道。"
+    },
+    "arguments": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/scalar" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variable"],
+            "properties": {
+              "variable": { "$ref": "#/$defs/key" }
+            }
+          }
+        ]
+      },
+      "description": "仅向已登记且版本固定的能力传入类型化参数，不拼接命令。"
+    },
+    "operand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["variable"],
+          "properties": {
+            "variable": { "$ref": "#/$defs/key" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nodeId", "field"],
+          "properties": {
+            "nodeId": { "$ref": "#/$defs/id" },
+            "field": {
+              "enum": ["status", "passed", "findingCount", "approved"]
+            }
+          }
+        }
+      ]
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["left", "op", "right"],
+      "properties": {
+        "left": { "$ref": "#/$defs/operand" },
+        "op": {
+          "enum": ["eq", "ne", "gt", "gte", "lt", "lte"]
+        },
+        "right": {
+          "oneOf": [
+            { "$ref": "#/$defs/scalar" },
+            { "$ref": "#/$defs/operand" }
+          ]
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op"],
+          "properties": {
+            "op": {
+              "enum": ["always", "otherwise"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "tests"],
+          "properties": {
+            "op": {
+              "enum": ["all", "any"]
+            },
+            "tests": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/predicate" }
+            }
+          }
+        }
+      ],
+      "description": "在已确定的前驱输出上进行同类型比较。缺值或非法类型阻断，不运行脚本。"
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "target", "sourceHandle", "targetHandle", "condition"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "source": { "$ref": "#/$defs/id" },
+        "target": { "$ref": "#/$defs/id" },
+        "sourceHandle": { "$ref": "#/$defs/key" },
+        "targetHandle": { "$ref": "#/$defs/key" },
+        "condition": { "$ref": "#/$defs/condition" },
+        "label": { "$ref": "#/$defs/name" },
+        "waypoints": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/point" }
+        },
+        "extensions": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": { "$ref": "#/$defs/key" },
+          "additionalProperties": { "$ref": "#/$defs/scalar" }
+        }
+      }
+    },
+    "TriggerParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "manual" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "everyMs"],
+          "properties": {
+            "type": { "const": "interval" },
+            "everyMs": { "type": "integer", "minimum": 60000, "maximum": 86400000 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "timeOfDay", "weekdays"],
+          "properties": {
+            "type": { "const": "fixed_time" },
+            "timeOfDay": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+            "weekdays": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 7,
+              "uniqueItems": true,
+              "items": { "type": "integer", "minimum": 0, "maximum": 6 }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "runAt"],
+          "properties": {
+            "type": { "const": "once" },
+            "runAt": { "type": "string", "format": "date-time", "pattern": "Z$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "sourceRef", "dedupeSeconds"],
+          "properties": {
+            "type": { "const": "webhook" },
+            "sourceRef": { "$ref": "#/$defs/versionedRef" },
+            "dedupeSeconds": { "type": "integer", "minimum": 10, "maximum": 3600 }
+          }
+        }
+      ]
+    },
+    "PlannerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "maxTasks"],
+      "properties": {
+        "output": {
+          "enum": ["task-plan", "scope-review"]
+        },
+        "maxTasks": { "type": "integer", "minimum": 1, "maximum": 16 }
+      }
+    },
+    "WorkerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["acceptance", "testRefs"],
+      "properties": {
+        "acceptance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/name" }
+        },
+        "testRefs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/versionedRef" }
+        }
+      }
+    },
+    "ReviewerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reviewOf", "criteria", "blocking"],
+      "properties": {
+        "reviewOf": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/name" }
+        },
+        "blocking": { "type": "boolean" }
+      }
+    },
+    "FanOutParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["joinId", "limit"],
+      "properties": {
+        "joinId": { "$ref": "#/$defs/id" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 16 }
+      },
+      "description": "仅展开已绘制的出边，局部上限不得高于全局并发数。"
+    },
+    "JoinParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fanOutId", "waitFor"],
+      "properties": {
+        "fanOutId": { "$ref": "#/$defs/id" },
+        "waitFor": { "const": "all-selected" }
+      }
+    },
+    "GateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checks", "exclusive"],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/versionedRef" }
+        },
+        "exclusive": { "const": true }
+      }
+    },
+    "HumanApprovalParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "timeoutMs", "onTimeout"],
+      "properties": {
+        "action": {
+          "enum": ["dispatch", "continue", "commit", "extension"]
+        },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+        "onTimeout": { "const": "deny" }
+      },
+      "description": "声明审批点；实际放行须在运行中由获授权的人完成。"
+    },
+    "SmokeTestParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suiteRef", "exclusive"],
+      "properties": {
+        "suiteRef": { "$ref": "#/$defs/versionedRef" },
+        "exclusive": { "const": true }
+      }
+    },
+    "CommitParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["localOnly", "authorization", "paths", "messageTemplate"],
+      "properties": {
+        "localOnly": { "const": true },
+        "authorization": { "const": "explicit" },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/path" }
+        },
+        "messageTemplate": { "type": "string", "minLength": 1, "maxLength": 512 }
+      },
+      "description": "仅选择已审计且获授权的相对路径。声明本身不授予提交权限。"
+    },
+    "NotifierParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channelRef", "event", "summaryOnly"],
+      "properties": {
+        "channelRef": { "$ref": "#/$defs/versionedRef" },
+        "event": {
+          "enum": ["completion", "approval", "handoff", "circuit"]
+        },
+        "summaryOnly": { "const": true }
+      }
+    },
+    "ScriptParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scriptRef", "arguments"],
+      "properties": {
+        "scriptRef": { "$ref": "#/$defs/versionedRef" },
+        "arguments": { "$ref": "#/$defs/arguments" }
+      }
+    },
+    "MCPParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serverRef", "tool", "arguments"],
+      "properties": {
+        "serverRef": { "$ref": "#/$defs/versionedRef" },
+        "tool": { "$ref": "#/$defs/key" },
+        "arguments": { "$ref": "#/$defs/arguments" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "name", "position", "isolation", "writeScope", "readScope", "retryPolicy", "pirtenGuard", "params"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": {
+          "enum": ["Trigger", "Planner", "Worker", "Reviewer", "FanOut", "Join", "Gate", "HumanApproval", "SmokeTest", "Commit", "Notifier", "Script", "MCP"]
+        },
+        "name": { "$ref": "#/$defs/name" },
+        "position": { "$ref": "#/$defs/point" },
+        "groupId": { "$ref": "#/$defs/id" },
+        "presetRef": { "$ref": "#/$defs/versionedRef" },
+        "providerInstanceId": { "$ref": "#/$defs/id" },
+        "model": { "$ref": "#/$defs/id" },
+        "options": { "$ref": "#/$defs/options" },
+        "isolation": {
+          "enum": ["shared", "worktree"]
+        },
+        "writeScope": { "$ref": "#/$defs/scope", "description": "工程执行节点必填非空写集；控制节点中只有登记的脚本与 MCP 能声明写集。提交节点以路径清单选择已核准的变更。" },
+        "readScope": { "$ref": "#/$defs/scope" },
+        "promptTemplate": { "type": "string", "minLength": 1, "maxLength": 16000, "pattern": "\\S" },
+        "budgetPolicy": { "$ref": "#/$defs/budgetPolicy" },
+        "retryPolicy": { "$ref": "#/$defs/retryPolicy" },
+        "pirtenGuard": { "$ref": "#/$defs/pirtenGuard" },
+        "params": { "type": "object" },
+        "extensions": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": { "$ref": "#/$defs/key" },
+          "additionalProperties": { "$ref": "#/$defs/scalar" }
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Trigger" },
+            "params": { "$ref": "#/$defs/TriggerParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Planner" },
+            "params": { "$ref": "#/$defs/PlannerParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Worker" },
+            "params": { "$ref": "#/$defs/WorkerParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Reviewer" },
+            "params": { "$ref": "#/$defs/ReviewerParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "FanOut" },
+            "params": { "$ref": "#/$defs/FanOutParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Join" },
+            "params": { "$ref": "#/$defs/JoinParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Gate" },
+            "params": { "$ref": "#/$defs/GateParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "HumanApproval" },
+            "params": { "$ref": "#/$defs/HumanApprovalParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "SmokeTest" },
+            "params": { "$ref": "#/$defs/SmokeTestParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Commit" },
+            "params": { "$ref": "#/$defs/CommitParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Notifier" },
+            "params": { "$ref": "#/$defs/NotifierParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "Script" },
+            "params": { "$ref": "#/$defs/ScriptParams" }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "MCP" },
+            "params": { "$ref": "#/$defs/MCPParams" }
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "enum": ["Planner", "Worker", "Reviewer"]
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": ["providerInstanceId", "model", "options", "promptTemplate", "budgetPolicy"],
+            "properties": {
+              "pirtenGuard": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "enum": ["enforce", "non-pirten"]
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "providerInstanceId": false,
+              "model": false,
+              "options": false,
+              "promptTemplate": false,
+              "budgetPolicy": false,
+              "pirtenGuard": {
+                "type": "object",
+                "properties": {
+                  "mode": { "const": "control" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "const": "Worker" }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "writeScope": { "type": "array", "minItems": 1 }
+            }
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "retryPolicy": {
+                "type": "object",
+                "properties": {
+                  "onEngineeringFailure": {
+                    "enum": ["stop", "request-rework"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "enum": ["Trigger", "Planner", "Reviewer", "FanOut", "Join", "Gate", "HumanApproval", "SmokeTest", "Commit", "Notifier"]
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "writeScope": { "type": "array", "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "enum": ["Planner", "Reviewer"]
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "pirtenGuard": {
+                "type": "object",
+                "properties": {
+                  "mode": { "const": "non-pirten" }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "description": "节点采用稳定标识和世界坐标。智能体必须提供模型、选项、提示与预算；控制节点不得携带这些字段。"
+    }
+  }
+}

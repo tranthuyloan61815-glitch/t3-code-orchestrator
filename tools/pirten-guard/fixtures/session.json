@@ -1,0 +1,16 @@
+{
+  "userTurns": 2,
+  "assistantTurns": 8,
+  "toolCalls": 7,
+  "calls": 10,
+  "inputTokens": 24000,
+  "models": ["gpt-6.3-astra", "gpt-6.3-astra"],
+  "provider": "pirten",
+  "sameSession": true,
+  "compacted": false,
+  "historyModified": false,
+  "automationFailed": false,
+  "evidenceComplete": true,
+  "handoffStatus": "ok",
+  "taskHash": "8b441ec6f22686ce82fed9dde4287902a4ee39da64e271fc2c4a382a060c40a7"
+}

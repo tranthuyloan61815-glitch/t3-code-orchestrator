@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "id": "quick-fix",
+  "name": "单路快修",
+  "description": "手动发起一项小修复。写集审计、构建、回归和冒烟全部通过后，由人工决定是否在本地提交指定文件。",
+  "tags": ["单路", "快修", "人工审批"],
+  "variables": {
+    "goal": {"type": "string", "required": true, "label": "修复目标"},
+    "acceptance": {"type": "string", "required": true, "label": "验收标准"}
+  },
+  "supervisor": {"providerInstanceId": "antigravity", "model": "gemini-pro-orchestrator-neon", "options": {}},
+  "guardrails": {
+    "profile": "general",
+    "maxParallelism": 1,
+    "serialGates": ["CHECK", "SMOKE", "COMMIT"],
+    "redaction": {"layer1": true, "layer2": true, "layer3": true, "mode": "block-locally"},
+    "maxFixRounds": 2,
+    "circuitBreaker": {
+      "failureThreshold": 1,
+      "freezeReservations": true,
+      "pauseSchedule": true,
+      "cancelInFlight": true,
+      "reset": "manual-new-cycle"
+    },
+    "watchdog": {"enabled": true, "everyMs": 60000}
+  },
+  "canvas": {
+    "viewport": {"x": 20, "y": 40, "zoom": 0.65},
+    "groups": [
+      {
+        "id": "prepare",
+        "name": "启动与规划",
+        "position": {"x": 24, "y": 24},
+        "width": 520,
+        "height": 280,
+        "collapsed": false
+      },
+      {
+        "id": "verify",
+        "name": "实现与验证",
+        "position": {"x": 584, "y": 24},
+        "width": 800,
+        "height": 280,
+        "collapsed": false
+      },
+      {
+        "id": "deliver",
+        "name": "审批与本地提交",
+        "position": {"x": 1424, "y": 24},
+        "width": 520,
+        "height": 280,
+        "collapsed": false
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "type": "Trigger",
+      "name": "手动启动",
+      "groupId": "prepare",
+      "position": {"x": 56, "y": 104},
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "control"},
+      "params": {"type": "manual"}
+    },
+    {
+      "id": "plan",
+      "type": "Planner",
+      "name": "规划一项修复",
+      "groupId": "prepare",
+      "position": {"x": 324, "y": 104},
+      "isolation": "shared",
+      "readScope": ["mock-placeholder/src/feature.ts", "mock-placeholder/tests/feature.test.ts"],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "non-pirten"},
+      "providerInstanceId": "antigravity",
+      "model": "gemini-pro-orchestrator-neon",
+      "options": {},
+      "promptTemplate": "修复目标：{{goal}}。验收标准：{{acceptance}}。只读检查实现和测试，提出一项修复计划，说明复现步骤、修改位置和可验证的断言。若需要扩大范围，停止并说明原因。",
+      "budgetPolicy": {"calls": 8, "assistantTurns": 8, "inputTokens": 20000, "timeoutMs": 180000},
+      "params": {"output": "task-plan", "maxTasks": 1}
+    },
+    {
+      "id": "fix",
+      "type": "Worker",
+      "name": "修复并补充测试",
+      "groupId": "verify",
+      "position": {"x": 616, "y": 104},
+      "isolation": "shared",
+      "readScope": ["mock-placeholder/src/feature.ts", "mock-placeholder/tests/feature.test.ts"],
+      "writeScope": ["mock-placeholder/src/feature.ts", "mock-placeholder/tests/feature.test.ts"],
+      "retryPolicy": {"onEngineeringFailure": "self-correct", "maxCorrections": 2, "automationRetries": 0},
+      "pirtenGuard": {"mode": "non-pirten"},
+      "providerInstanceId": "antigravity",
+      "model": "claude-sonnet-5-5",
+      "options": {},
+      "promptTemplate": "修复目标：{{goal}}。验收标准：{{acceptance}}。按计划复现问题并定位根因，只修改指定的实现和测试文件。运行登记的单元测试，逐项报告验收结果、变更摘要和未覆盖风险。不得委派或提交。",
+      "budgetPolicy": {"calls": 24, "assistantTurns": 24, "inputTokens": 60000, "timeoutMs": 900000},
+      "params": {
+        "acceptance": ["用回归用例复现原问题并验证修复结果。", "逐项给出验收断言和测试结果，改动仅限指定文件。"],
+        "testRefs": [{"id": "mock-placeholder.unit", "version": 1}]
+      }
+    },
+    {
+      "id": "check",
+      "type": "Gate",
+      "name": "写集审计、构建与全量回归",
+      "groupId": "verify",
+      "position": {"x": 886, "y": 104},
+      "isolation": "shared",
+      "readScope": ["mock-placeholder/src/feature.ts", "mock-placeholder/tests/feature.test.ts"],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "control"},
+      "params": {
+        "checks": [
+          {"id": "mock-placeholder.write-scope-audit", "version": 1},
+          {"id": "mock-placeholder.build", "version": 1},
+          {"id": "mock-placeholder.regression", "version": 1}
+        ],
+        "exclusive": true
+      }
+    },
+    {
+      "id": "smoke",
+      "type": "SmokeTest",
+      "name": "本地冒烟测试",
+      "groupId": "verify",
+      "position": {"x": 1156, "y": 104},
+      "isolation": "shared",
+      "readScope": ["mock-placeholder/src/feature.ts"],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "control"},
+      "params": {"suiteRef": {"id": "mock-placeholder.smoke", "version": 1}, "exclusive": true}
+    },
+    {
+      "id": "approve",
+      "type": "HumanApproval",
+      "name": "审批本地提交",
+      "groupId": "deliver",
+      "position": {"x": 1456, "y": 104},
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "control"},
+      "params": {"action": "commit", "timeoutMs": 900000, "onTimeout": "deny"}
+    },
+    {
+      "id": "commit",
+      "type": "Commit",
+      "name": "仅提交核准文件",
+      "groupId": "deliver",
+      "position": {"x": 1724, "y": 104},
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": {"onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0},
+      "pirtenGuard": {"mode": "control"},
+      "params": {
+        "localOnly": true,
+        "authorization": "explicit",
+        "paths": ["mock-placeholder/src/feature.ts", "mock-placeholder/tests/feature.test.ts"],
+        "messageTemplate": "修复：纠正功能异常并补充回归测试"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-to-plan",
+      "source": "start",
+      "target": "plan",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {"op": "always"}
+    },
+    {
+      "id": "plan-to-fix",
+      "source": "plan",
+      "target": "fix",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {"op": "always"}
+    },
+    {
+      "id": "fix-to-check",
+      "source": "fix",
+      "target": "check",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {"op": "always"}
+    },
+    {
+      "id": "check-to-smoke",
+      "source": "check",
+      "target": "smoke",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{"left": {"nodeId": "check", "field": "passed"}, "op": "eq", "right": true}]
+      },
+      "label": "检查全部通过"
+    },
+    {
+      "id": "smoke-to-approve",
+      "source": "smoke",
+      "target": "approve",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{"left": {"nodeId": "smoke", "field": "passed"}, "op": "eq", "right": true}]
+      },
+      "label": "冒烟通过"
+    },
+    {
+      "id": "approve-to-commit",
+      "source": "approve",
+      "target": "commit",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{"left": {"nodeId": "approve", "field": "approved"}, "op": "eq", "right": true}]
+      },
+      "label": "人工批准"
+    }
+  ]
+}

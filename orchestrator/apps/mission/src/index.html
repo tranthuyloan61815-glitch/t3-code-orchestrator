@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>M15 实时指挥台 · Live Mission Control</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app"></div>
+  <script src="./domain.mjs"></script>
+  <script src="./store.mjs"></script>
+  <script src="./demo.mjs"></script>
+  <script>
+    (() => {
+      'use strict';
+      const sym = Symbol.for('t3.mission.m15');
+      const api = globalThis[sym];
+      delete globalThis[sym];
+      if (!api) return;
+
+      const {
+        createDemoStore, meterView, progressView, blocked, terminal,
+      } = api;
+
+      const store = createDemoStore();
+      const root = document.getElementById('app');
+
+      const el = (tag, attrs = {}, ...children) => {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === 'class') node.className = v;
+          else if (k === 'text') node.textContent = String(v);
+          else if (k === 'disabled') node.disabled = Boolean(v);
+          else if (k === 'title') node.title = String(v);
+          else if (k.startsWith('on') && typeof v === 'function') {
+            node.addEventListener(k.slice(2).toLowerCase(), v);
+          } else {
+            node.setAttribute(k, v === true ? '' : String(v));
+          }
+        }
+        for (const child of children.flat()) {
+          if (child === undefined || child === null || child === false) continue;
+          node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+        }
+        return node;
+      };
+
+      const metricLabels = {
+        calls: '上游调用',
+        assistantTurns: '助手轮次',
+        inputTokens: '累计输入',
+      };
+
+      const sectionNames = [
+        '1. 目标与范围',
+        '2. 状态与已完成',
+        '3. 验证与复现',
+        '4. 风险与剩余预算',
+        '5. 下一步与指令',
+      ];
+
+      function fmtTime(iso) {
+        if (!iso) return '未知';
+        const ts = Date.parse(iso);
+        if (!Number.isFinite(ts)) return iso;
+        return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+      }
+
+      function renderMeter(label, raw, isBudget = true) {
+        const view = isBudget ? meterView(raw) : raw;
+        if (view.status === 'unknown') {
+          return el('div', { class: 'meter' },
+            el('div', { class: 'meter-label' },
+              el('span', { text: label }),
+              el('span', { class: 'meter-tag unknown', text: `未知 · ${view.reason}` }),
+            ),
+            el('div', { class: 'meter-track unknown', title: view.reason }),
+          );
+        }
+        const pct = Math.min(100, Math.max(0, view.percent));
+        const fillClass = isBudget ? `meter-fill t-${view.threshold}` : 'meter-fill progress';
+        const valText = isBudget
+          ? `${view.used}/${view.limit} (${view.percent}%)`
+          : `${view.used}/${view.limit} (${view.percent}%)`;
+        return el('div', { class: 'meter' },
+          el('div', { class: 'meter-label' },
+            el('span', { text: label }),
+            el('span', { class: `mono meter-tag ${isBudget ? 't-' + view.threshold : ''}`, text: isBudget ? `${valText} · ${view.label}` : valText }),
+          ),
+          el('div', { class: 'meter-track' },
+            el('div', { class: fillClass, style: `width:${pct}%` }),
+            isBudget ? el('span', { class: 'tick t70', title: '70% 提醒' }) : null,
+            isBudget ? el('span', { class: 'tick t75', title: '75% 冻结扩展' }) : null,
+            isBudget ? el('span', { class: 'tick t85', title: '85% 强制交接' }) : null,
+          ),
+        );
+      }
+
+      function renderTopbar(s) {
+        const modeLabel = s.mode === 'live' ? '在线' : s.mode === 'replay' ? `历史回放 @#${s.atSeq}` : '已断流';
+        const modeClass = s.mode === 'live' ? 'ok' : s.mode === 'replay' ? 'warn' : 'crit';
+        const circuitText = s.circuit.open ? `熔断 · ${s.circuit.reasonCode}` : '熔断灯正常';
+        const disconnected = s.mode === 'disconnected';
+        return el('header', { class: 'topbar' },
+          el('div', { class: 'brand', text: 'M15 实时指挥台' }),
+          el('div', { class: 'meta-strip' },
+            el('span', { class: 'pill mono', text: `周期 ${s.cycleId}` }),
+            el('span', { class: 'pill mono', text: `版本 r${s.revision}` }),
+            el('span', { class: 'pill mono', text: `基线 ${s.baseline}` }),
+            el('span', { class: 'pill', text: `阶段 ${s.phase}` }),
+            el('span', { class: 'pill mock', text: s.ui.source === 'mock' ? '模拟数据' : '实测数据' }),
+            el('span', { class: `pill ${modeClass}`, text: modeLabel }),
+            el('span', { class: 'pill mono', text: `确认序号 #${s.lastConfirmedSeq}` }),
+            el('span', { class: 'pill mono', text: `在途 ${s.inFlightLaneIds.length}` }),
+            el('button', {
+              class: `lamp ${s.circuit.open ? 'open' : ''}`,
+              title: '查看诊断信息',
+              onClick: () => store.dispatch({ type: 'diagnosis' }),
+            },
+              el('span', { class: 'lamp-dot' }),
+              el('span', { text: circuitText }),
+            ),
+          ),
+          el('div', { class: 'top-actions' },
+            el('button', {
+              disabled: !s.pause.enabled,
+              title: s.pause.enabled ? '停止产生新派发' : s.pause.reason,
+              text: s.dispatch === 'pausing' ? '停派中…' : '暂停派发',
+              onClick: () => store.dispatch({ type: 'pause' }),
+            }),
+            el('button', {
+              disabled: !s.resume.enabled,
+              title: s.resume.enabled ? '复核后恢复派发' : s.resume.reason,
+              text: '恢复派发',
+              onClick: () => store.dispatch({ type: 'resume' }),
+            }),
+            el('button', {
+              class: 'danger',
+              disabled: !s.resetToNewCycle.enabled,
+              title: s.resetToNewCycle.enabled ? '人工核实后重置到新周期' : s.resetToNewCycle.reason,
+              text: '安全复位',
+              onClick: () => store.dispatch({ type: 'reset' }),
+            }),
+            el('button', {
+              class: 'primary',
+              disabled: disconnected || s.mode !== 'live',
+              title: '推进一条本地模拟事件',
+              text: '演练一步',
+              onClick: () => store.dispatch({ type: 'demoStep' }),
+            }),
+            el('button', {
+              class: 'danger',
+              disabled: disconnected || s.mode !== 'live' || s.circuit.open,
+              title: '模拟触发熔断并保留首因诊断',
+              text: '演练熔断',
+              onClick: () => store.dispatch({ type: 'demoCircuit' }),
+            }),
+            disconnected
+              ? el('button', {
+                  class: 'primary',
+                  disabled: s.ui.resync,
+                  title: s.ui.resync ? '需要重新获取可信快照' : '按同代号与连续序号重连',
+                  text: '重连核验',
+                  onClick: () => store.dispatch({ type: 'reconnect', fence: s.ui.fence, through: s.lastConfirmedSeq }),
+                })
+              : el('button', {
+                  text: '演练断流',
+                  title: '模拟事件流断开，验证动作禁用',
+                  onClick: () => store.dispatch({ type: 'disconnect' }),
+                }),
+            el('button', {
+              text: '快捷键 ?',
+              onClick: () => store.dispatch({ type: 'help' }),
+            }),
+          ),
+        );
+      }
+
+      function renderBanner(s) {
+        if (s.mode === 'disconnected') {
+          return el('div', { class: 'banner disconnected' },
+            el('span', { text: `事件流已断开（过期时间：${fmtTime(s.staleSince)}），依赖旧状态的动作已禁用。${s.ui.notice ? ' · ' + s.ui.notice : ''}` }),
+            el('span', { class: 'mono', text: `gap=${s.ui.gap} resync=${s.ui.resync ? '是' : '否'}` }),
+          );
+        }
+        if (s.mode === 'replay') {
+          return el('div', { class: 'banner replay' },
+            el('span', { text: `正在只读回放序号 #${s.atSeq}（${s.ui.missing ? '原序号无可用快照，仅展示事件摘要' : '已冻结历史快照'}），期间新事件：${s.newEventCount} 条。` }),
+            el('button', { class: 'primary', text: '回到实时跟随', onClick: () => store.dispatch({ type: 'follow' }) }),
+          );
+        }
+        if (s.ui.notice) {
+          return el('div', { class: 'banner' },
+            el('span', { text: s.ui.notice }),
+            el('span', { class: 'mono', text: `派发状态：${s.dispatch}` }),
+          );
+        }
+        return null;
+      }
+
+      function renderSidebar(s) {
+        const groups = s.frozen?.blueprint?.canvas?.groups || [];
+        const nodes = s.frozen?.blueprint?.nodes || [];
+        const groupOfNode = new Map(nodes.map(n => [n.id, n.groupId]));
+        return el('aside', { class: 'sidebar' },
+          el('h3', { class: 'section-title', text: '阶段分组（锁定拓扑）' }),
+          el('div', { class: 'group-list' },
+            el('button', {
+              class: `group-btn ${s.selectedGroupId === null ? 'active' : ''}`,
+              onClick: () => store.dispatch({ type: 'group', id: null }),
+            },
+              el('span', { text: '全部阶段' }),
+              el('span', { class: 'mono', text: String(s.lanes.length) }),
+            ),
+            ...groups.map(g => {
+              const count = s.lanes.filter(l => groupOfNode.get(l.nodeId) === g.id).length;
+              return el('button', {
+                class: `group-btn ${s.selectedGroupId === g.id ? 'active' : ''}`,
+                onClick: () => store.dispatch({ type: 'group', id: g.id }),
+              },
+                el('span', { text: g.name }),
+                el('span', { class: 'mono', text: String(count) }),
+              );
+            }),
+          ),
+          el('h3', { class: 'section-title', text: '运行节点联动' }),
+          el('div', { class: 'node-list' },
+            ...s.lanes.map(lane => {
+              const isBlocked = blocked(lane);
+              const isTerminal = terminal(lane);
+              const isSelected = s.selection?.laneId === lane.laneId;
+              return el('button', {
+                class: `node-btn ${isSelected ? 'active' : ''} ${isBlocked ? 'is-blocked' : ''} ${isTerminal ? 'is-terminal' : ''}`,
+                onClick: () => store.dispatch({ type: 'select', laneId: lane.laneId }),
+              },
+                el('span', { class: `node-dot ${isBlocked ? 'blocked' : isTerminal ? 'terminal' : ''}` }),
+                el('span', { class: 'node-name', text: `${lane.laneId} ${lane.name}` }),
+                el('span', { class: 'mono', text: lane.nodeId }),
+              );
+            }),
+          ),
+        );
+      }
+
+      function renderActionPanels(s) {
+        const cards = [];
+        for (const card of s.approvals) {
+          const statusMap = { pending: '待审批', expired: '已过期', changed: '绑定已变', consumed: '已消费' };
+          cards.push(el('div', { class: 'panel-card warn-border' },
+            el('div', { class: 'panel-head' },
+              el('span', { text: `人工审批 · ${card.action}` }),
+              el('span', { class: `pill ${card.status === 'pending' ? 'warn' : ''}`, text: statusMap[card.status] || card.status }),
+            ),
+            el('div', { class: 'panel-meta mono' },
+              el('span', { text: `${card.approvalId} / ${card.nodeId} / ${card.attemptId ?? '-'}` }),
+              el('span', { text: `rev ${card.revision}` }),
+              el('span', { text: `动作摘要 ${card.actionDigest}` }),
+              el('span', { text: `范围摘要 ${card.scopeDigest}` }),
+              el('span', { text: `有效期 ${fmtTime(card.expiresAt)}` }),
+            ),
+            el('div', { class: 'panel-meta', text: `${card.changeSummary} · 路径：${card.paths.join(', ')}` }),
+            el('div', { class: 'panel-actions' },
+              el('button', {
+                class: 'primary',
+                disabled: !card.approve.enabled,
+                title: card.approve.enabled ? '一次消费并绑定当前摘要' : card.approve.reason,
+                text: '放行',
+                onClick: () => store.dispatch({ type: 'approve', approvalId: card.approvalId, binding: card }),
+              }),
+              el('button', {
+                class: 'danger',
+                disabled: !card.reject.enabled,
+                title: card.reject.enabled ? '拒绝并返回规划' : card.reject.reason,
+                text: '拒绝',
+                onClick: () => store.dispatch({ type: 'reject', approvalId: card.approvalId, binding: card }),
+              }),
+            ),
+          ));
+        }
+        if (s.rework) {
+          const w = s.rework;
+          const owner = s.lanes.find(l => l.nodeId === w.ownerNodeId);
+          cards.push(el('div', { class: 'panel-card' },
+            el('div', { class: 'panel-head' },
+              el('span', { text: `定向返工 · ${w.ownerNodeId}` }),
+              el('span', { class: 'pill mono', text: `剩余轮次 ${w.remainingRounds}` }),
+            ),
+            el('div', { class: 'panel-meta', text: `失败断言：${w.failedAssertion}` }),
+            el('div', { class: 'panel-meta', text: `作废证据：${w.invalidatedEvidenceIds.join('、')}` }),
+            el('div', { class: 'panel-actions' },
+              el('button', {
+                class: 'primary',
+                disabled: !w.request.enabled || !owner,
+                title: w.request.enabled ? '申请独立差量准入' : w.request.reason,
+                text: '请求返工准入',
+                onClick: () => owner && store.dispatch({ type: 'rework', ownerNodeId: w.ownerNodeId, attemptId: owner.attemptId }),
+              }),
+            ),
+          ));
+        }
+        return cards.length ? el('div', { class: 'action-panels' }, ...cards) : null;
+      }
+
+      function renderLaneCard(s, lane) {
+        const isBlocked = blocked(lane);
+        const isTerminal = terminal(lane);
+        const isSelected = s.selection?.laneId === lane.laneId;
+        const statusClass = isTerminal ? 'terminal' : isBlocked ? 'blocked' : 'running';
+        const pct = progressView(lane);
+        const confirm = s.ui.confirm;
+        const isConfirming = confirm && confirm.laneId === lane.laneId && confirm.attemptId === lane.attemptId;
+
+        const progressMeter = pct === null
+          ? { status: 'unknown', reason: '未收到确认步骤数' }
+          : { status: 'measured', used: lane.confirmedSteps, limit: lane.totalSteps, percent: pct };
+
+        return el('article', {
+          class: `lane-card ${isSelected ? 'selected' : ''} ${isBlocked ? 'is-blocked' : ''} ${isTerminal ? 'is-terminal' : ''}`,
+          onClick: () => store.dispatch({ type: 'select', laneId: lane.laneId }),
+        },
+          el('div', { class: 'lane-head' },
+            el('div', { style: 'min-width:0' },
+              el('div', { class: 'lane-title', text: `${lane.laneId} · ${lane.name}` }),
+              el('div', { class: 'lane-sub', text: lane.goal, title: lane.goal }),
+            ),
+            el('span', { class: `status-badge ${statusClass}`, text: lane.status }),
+          ),
+          el('div', { class: 'kv-row' },
+            el('span', { class: 'mono', text: lane.attemptId }),
+            el('span', { text: lane.isolation }),
+            el('span', { class: 'scope-chip', text: lane.writeScope.join(', ') }),
+          ),
+          lane.blockedReason ? el('div', { class: 'blocked-box', text: `阻塞：${lane.blockedReason}` }) : null,
+          el('div', { class: 'meters' },
+            renderMeter('确认进度', progressMeter, false),
+            renderMeter(metricLabels.calls, lane.budget.calls, true),
+            renderMeter(metricLabels.assistantTurns, lane.budget.assistantTurns, true),
+            renderMeter(metricLabels.inputTokens, lane.budget.inputTokens, true),
+          ),
+          isConfirming
+            ? el('div', { class: 'confirm-box', onClick: e => e.stopPropagation() },
+                el('span', { text: `确认取消 ${lane.attemptId}？将影响下游：${lane.downstreamNodeIds.join('、')}` }),
+                el('button', {
+                  class: 'danger',
+                  text: '确认取消',
+                  onClick: () => store.dispatch({ type: 'cancel', laneId: lane.laneId, attemptId: lane.attemptId }),
+                }),
+                el('button', {
+                  text: '放弃',
+                  onClick: () => store.dispatch({ type: 'close' }),
+                }),
+              )
+            : null,
+          el('div', { class: 'lane-foot' },
+            el('span', { class: 'lane-sub', text: `最近完成：${lane.lastCompletedStep ?? '未知'} · 下游：${lane.downstreamNodeIds.join(' / ')}` }),
+            el('button', {
+              class: 'danger',
+              disabled: !lane.cancel.enabled,
+              title: lane.cancel.enabled ? '单路取消（二次确认）' : lane.cancel.reason,
+              text: lane.cancellation === 'pending' ? '取消待确认' : '取消',
+              onClick: e => {
+                e.stopPropagation();
+                store.dispatch({ type: 'cancel', laneId: lane.laneId, attemptId: lane.attemptId });
+              },
+            }),
+          ),
+        );
+      }
+
+      function renderCenter(s) {
+        return el('main', { class: 'center' },
+          el('div', { class: 'toolbar' },
+            el('span', { class: 'section-title', text: '密度' }),
+            el('div', { class: 'btn-group' },
+              ...[1, 4, 8, 16].map(d => el('button', {
+                class: s.density === d ? 'active' : '',
+                text: `${d} 路`,
+                onClick: () => store.dispatch({ type: 'density', value: d }),
+              })),
+            ),
+            el('button', {
+              class: s.orderLocked ? 'active' : '',
+              text: s.orderLocked ? '已锁定排序' : '按风险排序',
+              title: '锁定排序可避免新事件把目标挤走',
+              onClick: () => store.dispatch({ type: 'lock' }),
+            }),
+            el('button', {
+              class: s.blockedOnly ? 'active' : '',
+              text: '仅显示阻塞',
+              onClick: () => store.dispatch({ type: 'blocked' }),
+            }),
+            el('div', { class: 'pager' },
+              el('span', { class: 'mono', text: `共 ${s.ui.filteredCount} 路` }),
+              el('button', {
+                disabled: s.ui.page <= 0,
+                text: '上一页',
+                onClick: () => store.dispatch({ type: 'page', value: s.ui.page - 1 }),
+              }),
+              el('span', { class: 'mono', text: `${s.ui.page + 1}/${s.ui.pages}` }),
+              el('button', {
+                disabled: s.ui.page >= s.ui.pages - 1,
+                text: '下一页',
+                onClick: () => store.dispatch({ type: 'page', value: s.ui.page + 1 }),
+              }),
+            ),
+          ),
+          renderActionPanels(s),
+          s.ui.visible.length
+            ? el('section', { class: `lane-grid density-${s.density}` },
+                ...s.ui.visible.map(lane => renderLaneCard(s, lane)),
+              )
+            : el('div', { class: 'empty-note', text: s.ui.missing ? '该历史序号没有可用快照，请切换其他序号或回到实时。' : '当前筛选条件下没有泳道。' }),
+        );
+      }
+
+      function renderDrawer(s) {
+        if (!s.drawer) return null;
+        const d = s.drawer;
+        const tab = s.ui.tab;
+        const bodyNodes = [];
+
+        if (tab === 'diff') {
+          if (s.ui.hidden > 0) {
+            bodyNodes.push(el('div', { class: 'blocked-box', text: `已拦截越界或不合规变更记录：${s.ui.hidden} 条（未展示路径）。` }));
+          }
+          if (!d.changes.length) {
+            bodyNodes.push(el('div', { class: 'empty-note', text: '暂无获准展示的相对路径变更。' }));
+          } else {
+            for (const c of d.changes) {
+              bodyNodes.push(el('div', { class: 'evidence-item' },
+                el('div', { class: 'mono', text: c.movedFrom ? `${c.movedFrom} → ${c.path}` : c.path }),
+                el('div', { class: 'diff-counts' },
+                  el('span', { class: 'added', text: `+${c.added}` }),
+                  el('span', { class: 'removed', text: `-${c.removed}` }),
+                  el('span', { class: 'pill ok', text: '范围合规' }),
+                ),
+              ));
+            }
+          }
+        } else if (tab === 'tests') {
+          if (d.tests === null) {
+            bodyNodes.push(el('div', { class: 'empty-note', text: '测试结果：未知（尚未收到有效测试事件）。' }));
+          } else if (!d.tests.length) {
+            bodyNodes.push(el('div', { class: 'empty-note', text: '已核实无测试记录。' }));
+          } else {
+            for (const t of d.tests) {
+              const uncoveredText = t.uncovered === null
+                ? '未知（缺测）'
+                : t.uncovered.length === 0 ? '无未覆盖项（[]）' : t.uncovered.join('、');
+              bodyNodes.push(el('div', { class: 'evidence-item' },
+                el('div', { class: 'panel-head' },
+                  el('span', { text: t.testRef }),
+                  el('span', { class: 'mono', text: `${t.durationMs}ms` }),
+                ),
+                el('div', { class: 'panel-meta mono' },
+                  el('span', { class: 'added', text: `通过 ${t.passed}` }),
+                  el('span', { class: t.failed > 0 ? 'removed' : '', text: `失败 ${t.failed}` }),
+                  el('span', { text: `跳过 ${t.skipped}` }),
+                ),
+                el('div', { class: 'panel-meta', text: `未覆盖项：${uncoveredText}` }),
+                el('div', { class: 'panel-meta mono', text: `证据摘要：${t.evidenceDigest}` }),
+              ));
+            }
+          }
+        } else {
+          if (s.ui.incomplete) {
+            bodyNodes.push(el('div', { class: 'blocked-box', text: '交接链存在缺失前序、重复或循环，请核实后再放行。' }));
+          }
+          if (!d.handoffs.length) {
+            bodyNodes.push(el('div', { class: 'empty-note', text: '当前尝试暂无交接链记录。' }));
+          } else {
+            for (const h of d.handoffs) {
+              bodyNodes.push(el('div', { class: 'evidence-item' },
+                el('div', { class: 'panel-head' },
+                  el('span', { class: 'mono', text: `${h.predecessorId ?? '起点'} → ${h.attemptId}` }),
+                  el('span', { class: `pill ${h.stopReceipt === 'confirmed' ? 'ok' : 'warn'}`, text: `停旧：${h.stopReceipt}` }),
+                ),
+                el('div', { class: 'section-dots' },
+                  ...sectionNames.map((name, idx) => el('span', {
+                    class: `sec-pill ${h.verifiedSections[idx] ? 'ok' : ''}`,
+                    text: `${h.verifiedSections[idx] ? '✓' : '·'} ${name}`,
+                  })),
+                ),
+                el('div', { class: 'panel-meta', text: `交接结论：${h.outcome}` }),
+              ));
+            }
+          }
+        }
+
+        return el('aside', { class: 'drawer' },
+          el('div', { class: 'drawer-head' },
+            el('div', { class: 'drawer-title-row' },
+              el('strong', { text: `证据抽屉 · ${d.location.laneId}` }),
+              el('button', { text: '关闭', onClick: () => store.dispatch({ type: 'close' }) }),
+            ),
+            el('div', { class: 'panel-meta mono', text: `${d.location.cycleId} / ${d.location.nodeId} / ${d.location.attemptId} @#${d.location.seq}` }),
+          ),
+          el('div', { class: 'drawer-tabs' },
+            el('button', { class: tab === 'diff' ? 'active' : '', text: `Diff 摘要 (${d.changes.length})`, onClick: () => store.dispatch({ type: 'tab', id: 'diff' }) }),
+            el('button', { class: tab === 'tests' ? 'active' : '', text: `测试 (${d.tests ? d.tests.length : '未知'})`, onClick: () => store.dispatch({ type: 'tab', id: 'tests' }) }),
+            el('button', { class: tab === 'handoffs' ? 'active' : '', text: `交接 (${d.handoffs.length})`, onClick: () => store.dispatch({ type: 'tab', id: 'handoffs' }) }),
+          ),
+          el('div', { class: 'drawer-body' }, ...bodyNodes),
+        );
+      }
+
+      function renderTimeline(s) {
+        const seqs = s.ui.sequences;
+        const currentSeq = s.mode === 'replay' ? s.atSeq : s.lastConfirmedSeq;
+        const idx = Math.max(0, seqs.indexOf(currentSeq));
+        const activeEvent = s.timeline.find(e => e.seq === currentSeq);
+        const range = el('input', {
+          type: 'range',
+          min: 0,
+          max: Math.max(0, seqs.length - 1),
+          value: idx,
+          'aria-label': '事件序号回放滑块',
+          onInput: e => {
+            const target = seqs[Number(e.target.value)];
+            if (target !== undefined) store.dispatch({ type: 'seek', seq: target });
+          },
+        });
+        return el('footer', { class: 'timeline' },
+          el('button', {
+            disabled: idx <= 0,
+            text: '上一事件',
+            onClick: () => store.dispatch({ type: 'seek', seq: seqs[idx - 1] }),
+          }),
+          range,
+          el('button', {
+            disabled: idx >= seqs.length - 1,
+            text: '下一事件',
+            onClick: () => store.dispatch({ type: 'seek', seq: seqs[idx + 1] }),
+          }),
+          el('span', { class: 'mono pill', text: `#${currentSeq} / #${s.lastConfirmedSeq}` }),
+          el('button', {
+            class: s.mode === 'replay' ? 'primary' : '',
+            disabled: s.mode !== 'replay' && !s.ui.resync,
+            text: s.mode === 'replay' ? `跟随实时 (+${s.newEventCount})` : '实时跟随中',
+            onClick: () => store.dispatch({ type: 'follow' }),
+          }),
+          el('div', { class: 'event-summary mono' },
+            activeEvent
+              ? [
+                  el('span', { text: `事件 ${activeEvent.eventId} · ${activeEvent.type}` }),
+                  el('span', { text: `位置 ${activeEvent.laneId ?? '周期级'} / ${activeEvent.attemptId ?? '-'}` }),
+                  el('span', { text: `来源 ${activeEvent.source}` }),
+                  el('span', { text: `时间 ${fmtTime(activeEvent.occurredAt)}` }),
+                ]
+              : el('span', { text: `当前序号 #${currentSeq}（基线快照点，暂无附加事件）` }),
+          ),
+        );
+      }
+
+      function renderDiagnosis(s) {
+        if (!s.ui.diagnosis) return null;
+        const diag = s.diagnosis;
+        return el('div', { class: 'modal-backdrop', onClick: () => store.dispatch({ type: 'diagnosis' }) },
+          el('div', { class: 'modal', onClick: e => e.stopPropagation() },
+            el('div', { class: 'modal-head' },
+              el('h2', { text: '一键诊断（只读）' }),
+              el('button', { text: '关闭', onClick: () => store.dispatch({ type: 'diagnosis' }) }),
+            ),
+            diag
+              ? el('div', { class: 'evidence-item' },
+                  el('div', { class: 'panel-head' },
+                    el('span', { text: `熔断原因：${s.circuit.reasonCode ?? '未知'}` }),
+                    el('span', { class: 'pill crit', text: '需人工复位' }),
+                  ),
+                  el('div', { class: 'panel-meta mono', text: `首因位置：${diag.firstFault.cycleId} #${diag.firstFault.seq} ${diag.firstFault.laneId ?? '周期级'} / ${diag.firstFault.attemptId ?? '-'}` }),
+                  el('div', { class: 'panel-meta', text: `波及泳道：${diag.affectedLaneIds.length ? diag.affectedLaneIds.join('、') : '无'}` }),
+                  el('div', { class: 'panel-meta', text: `待确认动作：${diag.pendingActionIds.length ? diag.pendingActionIds.join('、') : '无'}` }),
+                  el('div', { class: 'panel-meta', text: `修复证据：${diag.repairEvidence.length ? diag.repairEvidence.join('、') : '尚未提供'}` }),
+                )
+              : el('div', { class: 'empty-note', text: '当前未发生熔断，系统运行正常。' }),
+          ),
+        );
+      }
+
+      function renderHelp(s) {
+        if (!s.ui.help) return null;
+        return el('div', { class: 'modal-backdrop', onClick: () => store.dispatch({ type: 'help' }) },
+          el('div', { class: 'modal', onClick: e => e.stopPropagation() },
+            el('div', { class: 'modal-head' },
+              el('h2', { text: '键盘操作与运行说明' }),
+              el('button', { text: '关闭', onClick: () => store.dispatch({ type: 'help' }) }),
+            ),
+            el('div', { class: 'evidence-item' },
+              el('div', {}, el('span', { class: 'kbd', text: '←' }), ' / ', el('span', { class: 'kbd', text: '→' }), ' 切换选中泳道'),
+              el('div', {}, el('span', { class: 'kbd', text: '?' }), ' 打开或关闭本帮助'),
+              el('div', {}, el('span', { class: 'kbd', text: 'Esc' }), ' 依次关闭帮助 / 取消确认 / 诊断 / 证据抽屉'),
+              el('div', { class: 'panel-meta', text: '提示：运行操作没有撤销快捷键；本页为零外网依赖本地演练原型。' }),
+            ),
+          ),
+        );
+      }
+
+      function render() {
+        const s = store.getState();
+        const workspace = el('div', { class: `workspace ${s.drawer ? '' : 'no-drawer'}` },
+          renderSidebar(s),
+          renderCenter(s),
+          renderDrawer(s),
+        );
+        root.replaceChildren(
+          renderTopbar(s),
+          renderBanner(s),
+          workspace,
+          renderTimeline(s),
+          renderDiagnosis(s),
+          renderHelp(s),
+        );
+      }
+
+      window.addEventListener('keydown', e => {
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+        if (e.key === '?') {
+          store.dispatch({ type: 'help' });
+        } else if (e.key === 'Escape') {
+          store.dispatch({ type: 'close' });
+        } else if (e.key === 'ArrowRight') {
+          store.dispatch({ type: 'move', delta: 1 });
+        } else if (e.key === 'ArrowLeft') {
+          store.dispatch({ type: 'move', delta: -1 });
+        }
+      });
+
+      store.subscribe(render);
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,505 @@
+{
+  "schemaVersion": 1,
+  "id": "parallel-4",
+  "name": "4 路并行开发 + 串行构建",
+  "description": "规划后通过 FanOut 将 4 个零交集独占写集的工程泳道并行派发至受管 Codex Worker，汇合后执行只读审查、串行写集审计与构建回归、本地冒烟及人工审批本地提交。",
+  "tags": ["4路", "并行", "受管", "串行门禁", "人工审批"],
+  "variables": {
+    "goal": { "type": "string", "required": true, "label": "并行研发目标" },
+    "baselineRef": { "type": "string", "required": true, "label": "可达基线引用" },
+    "acceptance": { "type": "string", "required": true, "label": "整体验收标准" }
+  },
+  "supervisor": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-pro-orchestrator-neon",
+    "options": {}
+  },
+  "guardrails": {
+    "profile": "pirten-autopilot-v1",
+    "maxParallelism": 4,
+    "serialGates": ["CHECK", "SMOKE", "COMMIT"],
+    "redaction": {
+      "layer1": true,
+      "layer2": true,
+      "layer3": true,
+      "mode": "block-locally"
+    },
+    "maxFixRounds": 2,
+    "circuitBreaker": {
+      "failureThreshold": 1,
+      "freezeReservations": true,
+      "pauseSchedule": true,
+      "cancelInFlight": true,
+      "reset": "manual-new-cycle"
+    },
+    "watchdog": {
+      "enabled": true,
+      "everyMs": 900000
+    }
+  },
+  "canvas": {
+    "viewport": { "x": 20, "y": 40, "zoom": 0.45 },
+    "groups": [
+      {
+        "id": "prepare",
+        "name": "启动与拆分",
+        "position": { "x": 24, "y": 180 },
+        "width": 760,
+        "height": 280,
+        "collapsed": false
+      },
+      {
+        "id": "lanes",
+        "name": "4 路零交集并行实现",
+        "position": { "x": 824, "y": 24 },
+        "width": 320,
+        "height": 620,
+        "collapsed": false
+      },
+      {
+        "id": "verify",
+        "name": "汇合审查与串行门禁",
+        "position": { "x": 1184, "y": 180 },
+        "width": 1060,
+        "height": 280,
+        "collapsed": false
+      },
+      {
+        "id": "deliver",
+        "name": "审批与本地提交",
+        "position": { "x": 2284, "y": 180 },
+        "width": 520,
+        "height": 280,
+        "collapsed": false
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "type": "Trigger",
+      "name": "手动启动",
+      "groupId": "prepare",
+      "position": { "x": 56, "y": 260 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "type": "manual" }
+    },
+    {
+      "id": "plan",
+      "type": "Planner",
+      "name": "拆分 4 个独立子任务",
+      "groupId": "prepare",
+      "position": { "x": 304, "y": 260 },
+      "isolation": "shared",
+      "readScope": ["mock-placeholder/spec/contracts.ts"],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "antigravity",
+      "model": "gemini-pro-orchestrator-neon",
+      "options": {},
+      "promptTemplate": "目标：{{goal}}。基线：{{baselineRef}}。整体验收：{{acceptance}}。只读检查冻结契约，将改动拆分为 4 个写集零交集、各自可独立测试的子任务。若无法消除路径交集，停止并说明阻塞。",
+      "budgetPolicy": { "calls": 10, "assistantTurns": 10, "inputTokens": 30000, "timeoutMs": 300000 },
+      "params": { "output": "task-plan", "maxTasks": 4 }
+    },
+    {
+      "id": "fanout-4",
+      "type": "FanOut",
+      "name": "分流至 4 条工程泳道",
+      "groupId": "prepare",
+      "position": { "x": 552, "y": 260 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "joinId": "join-4", "limit": 4 }
+    },
+    {
+      "id": "lane-1",
+      "type": "Worker",
+      "name": "泳道 1：模块 1 实现与测试",
+      "groupId": "lanes",
+      "position": { "x": 856, "y": 80 },
+      "isolation": "worktree",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/packages/lane-1/src/index.ts",
+        "mock-placeholder/packages/lane-1/tests/index.test.ts"
+      ],
+      "writeScope": [
+        "mock-placeholder/packages/lane-1/src/index.ts",
+        "mock-placeholder/packages/lane-1/tests/index.test.ts"
+      ],
+      "retryPolicy": { "onEngineeringFailure": "self-correct", "maxCorrections": 2, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "enforce" },
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": { "reasoningEffort": "ultra" },
+      "promptTemplate": "目标：{{goal}}。基线：{{baselineRef}}。整体验收：{{acceptance}}。仅在独占写集 lane-1 内完成实现与单元测试，运行本泳道验收并返回断言与变更摘要。禁止越界写入、委派或提交。",
+      "budgetPolicy": { "calls": 60, "assistantTurns": 60, "inputTokens": 150000, "timeoutMs": 1800000 },
+      "params": {
+        "acceptance": ["仅修改 lane-1 独占写集文件。", "本泳道单元测试全部通过并报告断言摘要。"],
+        "testRefs": [{ "id": "mock-placeholder.lane-1.unit", "version": 1 }]
+      }
+    },
+    {
+      "id": "lane-2",
+      "type": "Worker",
+      "name": "泳道 2：模块 2 实现与测试",
+      "groupId": "lanes",
+      "position": { "x": 856, "y": 220 },
+      "isolation": "worktree",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/packages/lane-2/src/index.ts",
+        "mock-placeholder/packages/lane-2/tests/index.test.ts"
+      ],
+      "writeScope": [
+        "mock-placeholder/packages/lane-2/src/index.ts",
+        "mock-placeholder/packages/lane-2/tests/index.test.ts"
+      ],
+      "retryPolicy": { "onEngineeringFailure": "self-correct", "maxCorrections": 2, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "enforce" },
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": { "reasoningEffort": "ultra" },
+      "promptTemplate": "目标：{{goal}}。基线：{{baselineRef}}。整体验收：{{acceptance}}。仅在独占写集 lane-2 内完成实现与单元测试，运行本泳道验收并返回断言与变更摘要。禁止越界写入、委派或提交。",
+      "budgetPolicy": { "calls": 60, "assistantTurns": 60, "inputTokens": 150000, "timeoutMs": 1800000 },
+      "params": {
+        "acceptance": ["仅修改 lane-2 独占写集文件。", "本泳道单元测试全部通过并报告断言摘要。"],
+        "testRefs": [{ "id": "mock-placeholder.lane-2.unit", "version": 1 }]
+      }
+    },
+    {
+      "id": "lane-3",
+      "type": "Worker",
+      "name": "泳道 3：模块 3 实现与测试",
+      "groupId": "lanes",
+      "position": { "x": 856, "y": 360 },
+      "isolation": "worktree",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/packages/lane-3/src/index.ts",
+        "mock-placeholder/packages/lane-3/tests/index.test.ts"
+      ],
+      "writeScope": [
+        "mock-placeholder/packages/lane-3/src/index.ts",
+        "mock-placeholder/packages/lane-3/tests/index.test.ts"
+      ],
+      "retryPolicy": { "onEngineeringFailure": "self-correct", "maxCorrections": 2, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "enforce" },
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": { "reasoningEffort": "ultra" },
+      "promptTemplate": "目标：{{goal}}。基线：{{baselineRef}}。整体验收：{{acceptance}}。仅在独占写集 lane-3 内完成实现与单元测试，运行本泳道验收并返回断言与变更摘要。禁止越界写入、委派或提交。",
+      "budgetPolicy": { "calls": 60, "assistantTurns": 60, "inputTokens": 150000, "timeoutMs": 1800000 },
+      "params": {
+        "acceptance": ["仅修改 lane-3 独占写集文件。", "本泳道单元测试全部通过并报告断言摘要。"],
+        "testRefs": [{ "id": "mock-placeholder.lane-3.unit", "version": 1 }]
+      }
+    },
+    {
+      "id": "lane-4",
+      "type": "Worker",
+      "name": "泳道 4：模块 4 实现与测试",
+      "groupId": "lanes",
+      "position": { "x": 856, "y": 500 },
+      "isolation": "worktree",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/packages/lane-4/src/index.ts",
+        "mock-placeholder/packages/lane-4/tests/index.test.ts"
+      ],
+      "writeScope": [
+        "mock-placeholder/packages/lane-4/src/index.ts",
+        "mock-placeholder/packages/lane-4/tests/index.test.ts"
+      ],
+      "retryPolicy": { "onEngineeringFailure": "self-correct", "maxCorrections": 2, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "enforce" },
+      "providerInstanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": { "reasoningEffort": "ultra" },
+      "promptTemplate": "目标：{{goal}}。基线：{{baselineRef}}。整体验收：{{acceptance}}。仅在独占写集 lane-4 内完成实现与单元测试，运行本泳道验收并返回断言与变更摘要。禁止越界写入、委派或提交。",
+      "budgetPolicy": { "calls": 60, "assistantTurns": 60, "inputTokens": 150000, "timeoutMs": 1800000 },
+      "params": {
+        "acceptance": ["仅修改 lane-4 独占写集文件。", "本泳道单元测试全部通过并报告断言摘要。"],
+        "testRefs": [{ "id": "mock-placeholder.lane-4.unit", "version": 1 }]
+      }
+    },
+    {
+      "id": "join-4",
+      "type": "Join",
+      "name": "等待 4 路全部成功",
+      "groupId": "verify",
+      "position": { "x": 1216, "y": 260 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "fanOutId": "fanout-4", "waitFor": "all-selected" }
+    },
+    {
+      "id": "review",
+      "type": "Reviewer",
+      "name": "集成前只读审查",
+      "groupId": "verify",
+      "position": { "x": 1464, "y": 260 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/packages/lane-1/src/index.ts",
+        "mock-placeholder/packages/lane-1/tests/index.test.ts",
+        "mock-placeholder/packages/lane-2/src/index.ts",
+        "mock-placeholder/packages/lane-2/tests/index.test.ts",
+        "mock-placeholder/packages/lane-3/src/index.ts",
+        "mock-placeholder/packages/lane-3/tests/index.test.ts",
+        "mock-placeholder/packages/lane-4/src/index.ts",
+        "mock-placeholder/packages/lane-4/tests/index.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "antigravity",
+      "model": "claude-sonnet-5-5",
+      "options": {},
+      "promptTemplate": "目标：{{goal}}。整体验收：{{acceptance}}。只读审查 4 条并行泳道相对于基线 {{baselineRef}} 的变更与契约一致性，输出问题计数与阻塞意见，严禁修改文件。",
+      "budgetPolicy": { "calls": 16, "assistantTurns": 16, "inputTokens": 80000, "timeoutMs": 600000 },
+      "params": {
+        "reviewOf": ["lane-1", "lane-2", "lane-3", "lane-4"],
+        "criteria": ["契约一致且无跨泳道写集越界。", "每路测试覆盖关键路径且无未处理阻塞问题。"],
+        "blocking": true
+      }
+    },
+    {
+      "id": "check",
+      "type": "Gate",
+      "name": "串行写集审计、构建与全量回归",
+      "groupId": "verify",
+      "position": { "x": 1712, "y": 260 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/packages/lane-1/src/index.ts",
+        "mock-placeholder/packages/lane-1/tests/index.test.ts",
+        "mock-placeholder/packages/lane-2/src/index.ts",
+        "mock-placeholder/packages/lane-2/tests/index.test.ts",
+        "mock-placeholder/packages/lane-3/src/index.ts",
+        "mock-placeholder/packages/lane-3/tests/index.test.ts",
+        "mock-placeholder/packages/lane-4/src/index.ts",
+        "mock-placeholder/packages/lane-4/tests/index.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": {
+        "checks": [
+          { "id": "mock-placeholder.write-scope-audit", "version": 1 },
+          { "id": "mock-placeholder.build", "version": 1 },
+          { "id": "mock-placeholder.regression", "version": 1 }
+        ],
+        "exclusive": true
+      }
+    },
+    {
+      "id": "smoke",
+      "type": "SmokeTest",
+      "name": "串行本地冒烟测试",
+      "groupId": "verify",
+      "position": { "x": 1960, "y": 260 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/packages/lane-1/src/index.ts",
+        "mock-placeholder/packages/lane-2/src/index.ts",
+        "mock-placeholder/packages/lane-3/src/index.ts",
+        "mock-placeholder/packages/lane-4/src/index.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "suiteRef": { "id": "mock-placeholder.smoke", "version": 1 }, "exclusive": true }
+    },
+    {
+      "id": "approve",
+      "type": "HumanApproval",
+      "name": "审批本地提交",
+      "groupId": "deliver",
+      "position": { "x": 2316, "y": 260 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "action": "commit", "timeoutMs": 900000, "onTimeout": "deny" }
+    },
+    {
+      "id": "commit",
+      "type": "Commit",
+      "name": "仅提交 4 路核准文件",
+      "groupId": "deliver",
+      "position": { "x": 2564, "y": 260 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": {
+        "localOnly": true,
+        "authorization": "explicit",
+        "paths": [
+          "mock-placeholder/packages/lane-1/src/index.ts",
+          "mock-placeholder/packages/lane-1/tests/index.test.ts",
+          "mock-placeholder/packages/lane-2/src/index.ts",
+          "mock-placeholder/packages/lane-2/tests/index.test.ts",
+          "mock-placeholder/packages/lane-3/src/index.ts",
+          "mock-placeholder/packages/lane-3/tests/index.test.ts",
+          "mock-placeholder/packages/lane-4/src/index.ts",
+          "mock-placeholder/packages/lane-4/tests/index.test.ts"
+        ],
+        "messageTemplate": "集成：合入 4 路零交集并行模块并通过串行构建与冒烟"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-to-plan",
+      "source": "start",
+      "target": "plan",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "plan-to-fanout",
+      "source": "plan",
+      "target": "fanout-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-lane-1",
+      "source": "fanout-4",
+      "target": "lane-1",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-lane-2",
+      "source": "fanout-4",
+      "target": "lane-2",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-lane-3",
+      "source": "fanout-4",
+      "target": "lane-3",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-lane-4",
+      "source": "fanout-4",
+      "target": "lane-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "lane-1-to-join",
+      "source": "lane-1",
+      "target": "join-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "lane-2-to-join",
+      "source": "lane-2",
+      "target": "join-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "lane-3-to-join",
+      "source": "lane-3",
+      "target": "join-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "lane-4-to-join",
+      "source": "lane-4",
+      "target": "join-4",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "join-to-review",
+      "source": "join-4",
+      "target": "review",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "review-to-check",
+      "source": "review",
+      "target": "check",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{ "left": { "nodeId": "review", "field": "findingCount" }, "op": "eq", "right": 0 }]
+      },
+      "label": "审查零阻塞问题"
+    },
+    {
+      "id": "check-to-smoke",
+      "source": "check",
+      "target": "smoke",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{ "left": { "nodeId": "check", "field": "passed" }, "op": "eq", "right": true }]
+      },
+      "label": "检查全部通过"
+    },
+    {
+      "id": "smoke-to-approve",
+      "source": "smoke",
+      "target": "approve",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{ "left": { "nodeId": "smoke", "field": "passed" }, "op": "eq", "right": true }]
+      },
+      "label": "冒烟通过"
+    },
+    {
+      "id": "approve-to-commit",
+      "source": "approve",
+      "target": "commit",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{ "left": { "nodeId": "approve", "field": "approved" }, "op": "eq", "right": true }]
+      },
+      "label": "人工批准"
+    }
+  ]
+}

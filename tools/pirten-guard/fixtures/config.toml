@@ -1,0 +1,11 @@
+# 无认证字段的配置投影
+model = "gpt-6.3-astra"
+model_provider = "pirten"
+approvals_reviewer = "user"
+model_context_window = 272000
+model_auto_compact_token_limit = 250000
+
+[model_providers.pirten]
+base_url = "https://free.pirten.com/v1"
+wire_api = "responses"
+supports_websockets = true

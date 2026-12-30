@@ -1,0 +1,7 @@
+[
+  {
+    "prompt": "重构账单索引模块，修复分页遗漏条目问题并补齐单元测试与回归验证。",
+    "scope": ["src/billing", "test/billing"],
+    "status": "active"
+  }
+]

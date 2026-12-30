@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>T3 可视化编排 · 工作台与模板库</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app"></div>
+  <script src="./catalog.mjs"></script>
+  <script src="./import.mjs"></script>
+  <script src="./wizard.mjs"></script>
+  <script src="./store.mjs"></script>
+  <script>
+    (() => {
+      const WORKBENCH_NS = Symbol.for('t3.workbench.v1');
+      const api = globalThis[WORKBENCH_NS];
+      if (!api) throw new Error('工作台模块未正确加载');
+      delete globalThis[WORKBENCH_NS];
+
+      const {
+        builtins,
+        roles,
+        limits,
+        sections,
+        steps,
+        createStore,
+        selectWorkbench,
+        currentProject,
+        currentDraft,
+        selected,
+        visible,
+        visiblePresets,
+        modelNodes,
+        same,
+      } = api;
+
+      const sampleProjects = [
+        {
+          id: 'local',
+          name: '示例项目',
+          environment: '本地沙盒',
+          baseline: 'main · mock-placeholder',
+          mode: 'mock',
+          capabilities: ['路由证明', '跨模型路由'],
+          templates: [
+            {
+              id: 'team-checkout',
+              revision: 2,
+              name: '结算流程回归蓝图',
+              source: 'team',
+              blueprintRef: { id: 'bp-checkout', revision: 2 },
+              tags: ['回归', '并行'],
+              risk: '中',
+              description: '团队共享示例：双路并行修复后串行构建与冒烟。',
+              requirements: ['路由证明'],
+              versionDiff: ['v2 · 增加集成复核节点', 'v1 · 初始版本'],
+              lastRun: { cycleId: 'cycle-local-01', seq: 18, nodeId: 'worker-1' },
+            },
+            {
+              id: 'team-legacy',
+              revision: 1,
+              name: '旧版归档蓝图',
+              source: 'team',
+              blueprintRef: { id: 'bp-legacy', revision: 1 },
+              archived: true,
+              tags: ['归档'],
+              risk: '低',
+              description: '归档示例版本，仅保留固定引用。',
+              requirements: ['路由证明'],
+              versionDiff: ['v1 · 归档只读版本'],
+            },
+          ],
+          blueprints: [
+            {
+              id: 'bp-checkout',
+              revision: 2,
+              blueprint: {
+                schemaVersion: 1,
+                name: '结算流程回归蓝图',
+                tags: ['回归', '并行'],
+                variables: ['targetModule'],
+                supervisor: { maxParallel: 2 },
+                guardrails: {},
+                canvas: { viewport: { x: 0, y: 0, zoom: 1 }, groups: [] },
+                nodes: [
+                  { id: 'trigger', type: 'Trigger', name: '手动触发', params: { kind: 'manual' }, readScope: [], writeScope: [] },
+                  { id: 'worker-1', type: 'Worker', name: '价格校验', model: '模型甲', readScope: ['mock-placeholder/spec'], writeScope: ['mock-placeholder/pricing'] },
+                  { id: 'worker-2', type: 'Worker', name: '发票校验', model: '模型甲', readScope: ['mock-placeholder/spec'], writeScope: ['mock-placeholder/invoice'] },
+                  { id: 'gate', type: 'Gate', name: '串行构建', params: { checks: ['build'], exclusive: true }, readScope: [], writeScope: [] },
+                  { id: 'commit', type: 'Commit', name: '本地提交判定', params: { paths: [], localOnly: true }, readScope: [], writeScope: [] },
+                ],
+                edges: [
+                  { id: 'e1', source: 'trigger', target: 'worker-1' },
+                  { id: 'e2', source: 'trigger', target: 'worker-2' },
+                  { id: 'e3', source: 'worker-1', target: 'gate' },
+                  { id: 'e4', source: 'worker-2', target: 'gate' },
+                  { id: 'e5', source: 'gate', target: 'commit' },
+                ],
+              },
+            },
+            {
+              id: 'bp-legacy',
+              revision: 1,
+              blueprint: builtins[0].blueprint,
+            },
+          ],
+        },
+        {
+          id: 'lab',
+          name: '实验项目',
+          environment: '实验沙盒',
+          baseline: 'dev · mock-placeholder',
+          mode: 'mock',
+          capabilities: [],
+          templates: [
+            {
+              id: 'lab-only',
+              revision: 1,
+              projectId: 'lab',
+              name: '实验沙盒独有蓝图',
+              source: 'team',
+              blueprintRef: { id: 'bp-lab-only', revision: 1 },
+              tags: ['实验'],
+              risk: '低',
+              description: '仅在实验项目可见，验证项目隔离。',
+              requirements: ['路由证明'],
+              versionDiff: ['v1 · 实验基线'],
+            },
+          ],
+          blueprints: [
+            {
+              id: 'bp-lab-only',
+              revision: 1,
+              projectId: 'lab',
+              blueprint: builtins[0].blueprint,
+            },
+          ],
+        },
+      ];
+
+      const store = createStore({ projects: sampleProjects, projectId: 'local' });
+      const root = document.getElementById('app');
+
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      function el(tag, attrs = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === 'className') node.className = v;
+          else if (k === 'checked') node.checked = !!v;
+          else if (k === 'disabled') node.disabled = !!v;
+          else if (k === 'value') node.value = String(v);
+          else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+          else node.setAttribute(k, v === true ? '' : String(v));
+        }
+        for (const child of Array.isArray(children) ? children : [children]) {
+          if (child === null || child === undefined || child === false) continue;
+          node.appendChild(typeof child === 'string' || typeof child === 'number' ? document.createTextNode(String(child)) : child);
+        }
+        return node;
+      }
+
+      function svgEl(tag, attrs = {}) {
+        const node = document.createElementNS(SVG_NS, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        }
+        return node;
+      }
+
+      function renderThumb(bp) {
+        const svg = svgEl('svg', { class: 'thumb', viewBox: '0 0 280 76', role: 'img', 'aria-label': '模板拓扑缩略图' });
+        if (!bp || !bp.nodes.length) return svg;
+        const xs = bp.nodes.map((n, i) => Number.isFinite(n.position?.x) ? n.position.x : i * 160);
+        const ys = bp.nodes.map((n, i) => Number.isFinite(n.position?.y) ? n.position.y : 0);
+        const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const minY = Math.min(...ys), maxY = Math.max(...ys);
+        const spanX = Math.max(1, maxX - minX);
+        const spanY = Math.max(1, maxY - minY);
+        const pos = new Map();
+        bp.nodes.forEach((n, i) => {
+          const px = 22 + ((xs[i] - minX) / spanX) * 236;
+          const py = spanY === 1 && minY === maxY ? 38 : 16 + ((ys[i] - minY) / spanY) * 44;
+          pos.set(n.id, [px, py]);
+        });
+        for (const edge of bp.edges) {
+          const a = pos.get(edge.source), b = pos.get(edge.target);
+          if (!a || !b) continue;
+          svg.appendChild(svgEl('line', {
+            x1: a[0], y1: a[1], x2: b[0], y2: b[1],
+            stroke: '#40506b', 'stroke-width': 1.5,
+          }));
+        }
+        for (const n of bp.nodes) {
+          const [x, y] = pos.get(n.id);
+          const fill = n.type === 'Worker' ? '#4c8dff' : n.type === 'Reviewer' ? '#a78bfa' : n.type === 'Trigger' ? '#36c98e' : '#f0b44c';
+          svg.appendChild(svgEl('circle', { cx: x, cy: y, r: bp.nodes.length > 12 ? 3.5 : 5, fill }));
+        }
+        return svg;
+      }
+
+      function renderTopbar(state, vm, project) {
+        const projectSelect = el('select', {
+          'aria-label': '切换项目',
+          value: state.projectId,
+          onChange: e => store.dispatch({ type: 'switchProject', projectId: e.target.value }),
+        }, state.projects.map(p => el('option', { value: p.id, selected: p.id === state.projectId }, p.name)));
+
+        const searchInput = el('input', {
+          type: 'search',
+          className: 'search-input',
+          placeholder: '搜索模板、标签、模型...',
+          value: state.search,
+          onInput: e => store.dispatch({ type: 'search', value: e.target.value }),
+        });
+
+        return el('header', { className: 'topbar' }, [
+          el('span', { className: 'brand' }, 'T3 编排工作台'),
+          el('div', { className: 'topbar-group' }, [
+            projectSelect,
+            el('span', { className: 'pill' }, vm.environment),
+            el('span', { className: 'pill mono' }, vm.baseline || '无基线'),
+            el('span', { className: 'pill ' + vm.mode }, vm.mode === 'real' ? '真实模式' : '模拟模式'),
+          ]),
+          el('div', { className: 'topbar-spacer' }),
+          el('div', { className: 'topbar-group' }, [
+            searchInput,
+            el('button', { onClick: () => store.dispatch({ type: 'openImport' }) }, '导入 JSON/YAML'),
+            el('button', {
+              className: 'primary',
+              disabled: !state.selectedTemplate,
+              onClick: () => store.dispatch({ type: 'copy' }),
+            }, '新建 / 使用模板'),
+          ]),
+        ]);
+      }
+
+      function renderSidebar(state, project) {
+        const nav = el('div', { className: 'nav-list' }, Object.entries(sections).map(([key, label]) =>
+          el('button', {
+            className: 'nav-item' + (state.section === key ? ' active' : ''),
+            onClick: () => store.dispatch({ type: 'section', section: key }),
+          }, [
+            el('span', {}, label),
+            key === 'recent' ? el('span', { className: 'pill' }, project.recent.length)
+              : key === 'favorites' ? el('span', { className: 'pill' }, project.favorites.length)
+              : null,
+          ])
+        ));
+
+        const tags = [...new Set(project.catalog.flatMap(t => t.tags))];
+        const models = [...new Set(project.catalog.flatMap(t => t.models))];
+        const filterField = (label, key, opts) => el('div', { className: 'filter-field' }, [
+          el('label', {}, label),
+          el('select', {
+            value: state.filters[key] ?? '',
+            onChange: e => store.dispatch({ type: 'filter', key, value: e.target.value }),
+          }, [
+            el('option', { value: '' }, '全部'),
+            ...opts.map(([value, text]) => el('option', { value, selected: (state.filters[key] ?? '') === value }, text)),
+          ]),
+        ]);
+
+        const draftsBlock = project.drafts.length ? el('div', {}, [
+          el('h3', { className: 'section-title' }, '本项目草稿'),
+          el('div', { className: 'draft-chip-list' }, project.drafts.map(d =>
+            el('button', {
+              className: 'draft-chip' + (state.draftId === d.id ? ' active' : ''),
+              onClick: () => store.dispatch({ type: 'openDraft', draftId: d.id }),
+            }, `${d.blueprint.name} · v${d.revision}`)
+          )),
+        ]) : null;
+
+        return el('aside', { className: 'sidebar' }, [
+          el('div', {}, [el('h3', { className: 'section-title' }, '模板库'), nav]),
+          el('div', {}, [
+            el('h3', { className: 'section-title' }, '筛选条件'),
+            el('div', { className: 'filter-grid' }, [
+              filterField('标签', 'tag', tags.map(t => [t, t])),
+              filterField('角色', 'role', Object.entries(roles)),
+              filterField('模型', 'model', models.map(m => [m, m])),
+              filterField('并发度', 'parallelism', ['1', '2', '4', '16'].map(n => [n, n + ' 路'])),
+              filterField('风险', 'risk', ['低', '中', '高'].map(r => [r, r])),
+              el('button', { onClick: () => store.dispatch({ type: 'clearFilters' }) }, '清空筛选'),
+            ]),
+          ]),
+          draftsBlock,
+        ]);
+      }
+
+      function renderCatalog(state, project) {
+        if (state.section === 'presets') {
+          const items = visiblePresets(state);
+          if (!items.length) return el('div', { className: 'empty-state' }, '没有匹配的角色预设。');
+          return el('div', { className: 'card-grid' }, items.map(preset =>
+            el('article', { className: 'template-card' }, [
+              el('div', { className: 'card-head' }, [
+                el('h3', { className: 'card-title' }, preset.name),
+                el('span', { className: 'pill accent' }, roles[preset.role]),
+              ]),
+              el('p', { className: 'card-desc' }, preset.goal),
+              el('div', { className: 'meta-row' }, [
+                el('span', { className: 'pill' }, 'v' + preset.revision),
+                el('span', { className: 'pill mono' }, `调用≤${preset.budgetPolicy.calls}`),
+              ]),
+              el('p', { className: 'card-desc' }, '进入草稿向导后可将预设按字段展开到对应节点。'),
+            ])
+          ));
+        }
+
+        const items = visible(state);
+        if (!items.length) return el('div', { className: 'empty-state' }, '当前分类或筛选条件下暂无模板。');
+        return el('div', { className: 'card-grid' }, items.map(item => {
+          const isSelected = same(state.selectedTemplate, item);
+          const isFav = project.favorites.some(f => same(f, item));
+          return el('article', {
+            className: 'template-card' + (isSelected ? ' selected' : ''),
+            onClick: () => store.dispatch({ type: 'select', id: item.id, revision: item.revision }),
+          }, [
+            el('div', { className: 'card-head' }, [
+              el('h3', { className: 'card-title' }, item.name),
+              el('span', { className: 'pill' }, item.source === 'builtin' ? '内置' : '团队 v' + item.revision),
+            ]),
+            renderThumb(item.blueprint),
+            el('p', { className: 'card-desc' }, item.description),
+            el('div', { className: 'meta-row' }, [
+              el('span', { className: 'pill accent' }, `${item.laneCount} 泳道`),
+              el('span', { className: 'pill' }, `${item.exclusiveScopeCount} 独占写集`),
+              el('span', { className: 'pill' }, `风险：${item.risk}`),
+              ...item.gates.slice(0, 2).map(g => el('span', { className: 'pill' }, g)),
+              ...item.missingCapabilities.map(m => el('span', { className: 'pill danger' }, '缺：' + m)),
+            ]),
+            el('div', { className: 'card-actions' }, [
+              el('button', {
+                className: 'ghost',
+                onClick: e => {
+                  e.stopPropagation();
+                  store.dispatch({ type: 'favorite', id: item.id, revision: item.revision });
+                },
+              }, isFav ? '★ 已收藏' : '☆ 收藏'),
+              el('button', {
+                className: 'primary',
+                disabled: !item.blueprint,
+                onClick: e => {
+                  e.stopPropagation();
+                  store.dispatch({ type: 'copy', id: item.id, revision: item.revision });
+                },
+              }, '使用模板'),
+            ]),
+          ]);
+        }));
+      }
+
+      function renderWizard(state, project, draft) {
+        const conflictNodes = new Set(state.issues.flatMap(i => i.nodeIds ?? []));
+        const edit = (field, value, extra = {}) => store.dispatch({ type: 'edit', field, value, ...extra });
+
+        let body;
+        if (state.step === 0) {
+          body = el('div', { className: 'form-grid' }, [
+            el('div', { className: 'field' }, [
+              el('label', {}, '任务目标'),
+              el('textarea', {
+                placeholder: '说明要完成的目标与边界（创建副本后须重新填写）',
+                value: draft.goal,
+                onInput: e => edit('goal', e.target.value),
+              }),
+            ]),
+            el('div', { className: 'field' }, [
+              el('label', {}, '验收方案'),
+              el('textarea', {
+                placeholder: '列出可复现的验证方式与断言',
+                value: draft.acceptance,
+                onInput: e => edit('acceptance', e.target.value),
+              }),
+            ]),
+            el('div', { className: 'field' }, [
+              el('label', {}, '执行策略'),
+              el('select', {
+                value: draft.strategy,
+                disabled: draft.review,
+                onChange: e => edit('strategy', e.target.value),
+              }, [
+                el('option', { value: 'general', selected: draft.strategy === 'general' }, '通用策略（非 Pirten）'),
+                el('option', { value: 'engineering', selected: draft.strategy === 'engineering' }, '工程泳道策略'),
+              ]),
+            ]),
+            ...Object.entries(draft.bindings).map(([key, val]) =>
+              el('div', { className: 'field' }, [
+                el('label', {}, '变量绑定：' + key),
+                el('input', { value: val, placeholder: '请输入标量值', onInput: e => edit('binding', e.target.value, { key }) }),
+              ])
+            ),
+          ]);
+        } else if (state.step === 1) {
+          const countControl = draft.templateRef?.id === 'unattended-16'
+            ? el('div', { className: 'field' }, [
+                el('label', {}, '并发路数（1–16）'),
+                el('input', {
+                  type: 'number', min: 1, max: 16, value: draft.rows.length,
+                  onChange: e => edit('count', e.target.value),
+                }),
+              ])
+            : null;
+          const mNodes = modelNodes(draft.blueprint);
+          body = el('div', { className: 'form-grid' }, [
+            countControl,
+            el('table', { className: 'row-table' }, [
+              el('thead', {}, el('tr', {}, [el('th', {}, '分路'), el('th', {}, '模型'), el('th', {}, '角色预设')])),
+              el('tbody', {}, draft.rows.map((row, index) => {
+                const node = mNodes.find(n => n.id === row.id);
+                const matchingPresets = node ? project.presets.filter(p => p.role === node.type) : [];
+                return el('tr', { className: conflictNodes.has(row.id) ? 'conflict' : '' }, [
+                  el('td', { className: 'mono' }, row.id),
+                  el('td', {}, el('input', {
+                    value: row.model,
+                    onInput: e => edit('model', e.target.value, { index }),
+                  })),
+                  el('td', {}, matchingPresets.map(preset =>
+                    el('button', {
+                      onClick: () => store.dispatch({ type: 'previewPreset', id: preset.id, revision: preset.revision, nodeId: row.id }),
+                    }, '预览：' + preset.name)
+                  )),
+                ]);
+              })),
+            ]),
+          ]);
+        } else if (state.step === 2) {
+          body = el('div', { className: 'form-grid' }, [
+            el('table', { className: 'row-table' }, [
+              el('thead', {}, el('tr', {}, [el('th', {}, '分路'), el('th', {}, '只读范围（逗号分隔）'), el('th', {}, draft.review ? '写集（只读复核禁止）' : '独占写集（逗号分隔）')])),
+              el('tbody', {}, draft.rows.map((row, index) =>
+                el('tr', { className: conflictNodes.has(row.id) ? 'conflict' : '' }, [
+                  el('td', { className: 'mono' }, row.id),
+                  el('td', {}, el('input', {
+                    value: row.read, placeholder: 'mock-placeholder/spec',
+                    onInput: e => edit('read', e.target.value, { index }),
+                  })),
+                  el('td', {}, el('input', {
+                    value: row.write, disabled: draft.review,
+                    placeholder: draft.review ? '不可写' : 'mock-placeholder/module-' + (index + 1),
+                    onInput: e => edit('write', e.target.value, { index }),
+                  })),
+                ])
+              )),
+            ]),
+            el('label', { className: 'checkbox-line' }, [
+              el('input', {
+                type: 'checkbox', checked: draft.scopeConfirmed,
+                onChange: e => edit('scopeConfirmed', e.target.checked),
+              }),
+              '我已核对并重新确认每路读写范围与独占性',
+            ]),
+          ]);
+        } else if (state.step === 3) {
+          body = el('div', { className: 'form-grid' }, [
+            ...Object.entries(limits).map(([key, cap]) =>
+              el('div', { className: 'field' }, [
+                el('label', {}, `预算上限 · ${key}（1–${cap}）`),
+                el('input', {
+                  type: 'number', min: 1, max: cap, value: draft.budget[key],
+                  onChange: e => edit('budget', e.target.value, { key }),
+                }),
+              ])
+            ),
+            el('label', { className: 'checkbox-line' }, [
+              el('input', {
+                type: 'checkbox', checked: draft.permissionsConfirmed,
+                onChange: e => edit('permissionsConfirmed', e.target.checked),
+              }),
+              '我已复核权限差异（未授权本地提交与真实派发）',
+            ]),
+          ]);
+        } else {
+          body = el('div', { className: 'form-grid' }, [
+            el('h3', { style: 'margin:0' }, '校验摘要'),
+            el('p', { className: 'muted', style: 'margin:0' }, `草稿版本 v${draft.revision} · 基线 ${draft.baseline} · 固定为模拟草稿`),
+            state.simulation ? el('div', { className: 'panel-block' }, [
+              el('h3', {}, '最近一次模拟展开'),
+              el('div', { className: 'muted' }, `共 ${state.simulation.laneCount} 路 · 节点：${state.simulation.nodes.join(' → ')}`),
+            ]) : el('p', { className: 'muted' }, '校验通过后可在右侧点击“一键模拟”预览流程。'),
+          ]);
+        }
+
+        return el('section', { className: 'wizard' }, [
+          el('div', { className: 'wizard-head' }, [
+            el('div', {}, [
+              el('h2', { style: 'margin:0;font-size:16px' }, draft.blueprint.name + ' · 草稿向导'),
+              el('span', { className: 'muted' }, `版本 v${draft.revision} · 模板副本已清除运行绑定`),
+            ]),
+            el('div', { className: 'topbar-group' }, [
+              el('button', { disabled: !state.history.length, onClick: () => store.dispatch({ type: 'undo' }) }, '撤销'),
+              el('button', { disabled: !state.future.length, onClick: () => store.dispatch({ type: 'redo' }) }, '重做'),
+              el('button', { onClick: () => store.dispatch({ type: 'save' }) }, '保存草稿'),
+              el('button', { onClick: () => store.dispatch({ type: 'escape' }) }, '返回模板库'),
+            ]),
+          ]),
+          el('div', { className: 'stepper' }, steps.map((label, i) =>
+            el('button', {
+              className: 'step-btn' + (state.step === i ? ' active' : i < state.step ? ' done' : ''),
+              disabled: i > state.step,
+              onClick: () => store.dispatch({ type: 'goTo', step: i }),
+            }, `${i + 1}. ${label}`)
+          )),
+          state.issues.length ? el('ul', { className: 'issue-list' }, state.issues.map(issue =>
+            el('li', {}, `[${steps[issue.step]}] ${issue.message}`)
+          )) : null,
+          body,
+          el('div', { className: 'wizard-foot' }, [
+            el('button', { disabled: state.step === 0, onClick: () => store.dispatch({ type: 'previous' }) }, '上一步'),
+            el('div', { className: 'topbar-group' }, [
+              el('button', { onClick: () => store.dispatch({ type: 'validate' }) }, '立即校验'),
+              state.step < steps.length - 1
+                ? el('button', { className: 'primary', onClick: () => store.dispatch({ type: 'next' }) }, '下一步')
+                : null,
+            ]),
+          ]),
+        ]);
+      }
+
+      function renderInspector(state, vm, project, draft) {
+        const item = selected(state);
+        if (draft && vm.preview) {
+          const p = vm.preview;
+          return el('aside', { className: 'inspector' }, [
+            el('div', { className: 'panel-block' }, [
+              el('h3', {}, '启动预览'),
+              el('div', {}, el('strong', {}, '目标：'), p.goal || '待填写'),
+              el('div', { className: 'muted' }, p.budgetCeiling
+                ? `最高预算：calls ${p.budgetCeiling.calls} / turns ${p.budgetCeiling.assistantTurns} / tokens ${p.budgetCeiling.inputTokens}`
+                : '预算待修正'),
+            ]),
+            el('div', { className: 'panel-block' }, [
+              el('h3', {}, '权限差异'),
+              el('ul', { className: 'detail-list' }, p.permissionChanges.map(line => el('li', {}, line))),
+            ]),
+            p.missingInputs.length ? el('div', { className: 'panel-block' }, [
+              el('h3', {}, '待补齐项（' + p.missingInputs.length + '）'),
+              el('ul', { className: 'detail-list' }, p.missingInputs.map(line => el('li', { className: 'danger' }, line))),
+            ]) : null,
+            el('div', { className: 'panel-block' }, [
+              el('h3', {}, '运行控制'),
+              el('button', {
+                className: 'primary',
+                disabled: !p.simulate.enabled,
+                title: p.simulate.enabled ? '' : p.simulate.reason,
+                onClick: () => store.dispatch({ type: 'simulate' }),
+              }, '一键模拟'),
+              el('button', {
+                disabled: !p.start.enabled,
+                title: p.start.enabled ? '' : p.start.reason,
+                onClick: () => store.dispatch({ type: 'start' }),
+              }, '真实启动'),
+              !p.start.enabled ? el('span', { className: 'muted' }, '阻塞原因：' + p.start.reason) : null,
+            ]),
+          ]);
+        }
+
+        if (!item) {
+          return el('aside', { className: 'inspector' }, [
+            el('div', { className: 'empty-state' }, '请选择一个模板以查看版本差异、基线要求与最近运行信息。'),
+          ]);
+        }
+
+        return el('aside', { className: 'inspector' }, [
+          el('div', { className: 'panel-block' }, [
+            el('h3', {}, item.name),
+            el('div', { className: 'muted' }, item.guidance),
+            el('div', { className: 'meta-row' }, [
+              el('span', { className: 'pill' }, `id: ${item.id} · v${item.revision}`),
+              el('span', { className: 'pill' }, `泳道 ${item.laneCount}`),
+            ]),
+          ]),
+          el('div', { className: 'panel-block' }, [
+            el('h3', {}, '版本差异'),
+            el('ul', { className: 'detail-list' }, (vm.versionDiff.length ? vm.versionDiff : ['暂无差异记录']).map(v => el('li', {}, v))),
+          ]),
+          el('div', { className: 'panel-block' }, [
+            el('h3', {}, '基线与能力要求'),
+            el('div', { className: 'muted' }, item.baselineRequirement),
+            item.missingCapabilities.length
+              ? el('ul', { className: 'detail-list' }, item.missingCapabilities.map(m => el('li', { className: 'danger' }, '待补齐：' + m)))
+              : el('span', { className: 'pill real' }, '能力已满足'),
+          ]),
+          el('div', { className: 'panel-block' }, [
+            el('h3', {}, '最近一次运行'),
+            vm.lastRun
+              ? el('div', { className: 'mono muted' }, `${vm.lastRun.cycleId} #${vm.lastRun.seq}${vm.lastRun.nodeId ? ' · ' + vm.lastRun.nodeId : ''}`)
+              : el('div', { className: 'muted' }, '暂无运行记录'),
+          ]),
+          el('button', {
+            className: 'primary',
+            disabled: !item.blueprint,
+            onClick: () => store.dispatch({ type: 'copy', id: item.id, revision: item.revision }),
+          }, '使用模板创建模拟草稿'),
+        ]);
+      }
+
+      function renderImportModal(dialog) {
+        const result = dialog.result;
+        return el('div', { className: 'modal-backdrop', role: 'dialog', 'aria-modal': 'true' }, [
+          el('div', { className: 'modal' }, [
+            el('div', { className: 'modal-head' }, [
+              el('h2', {}, '导入蓝图 JSON / YAML'),
+              el('button', { onClick: () => store.dispatch({ type: 'escape' }) }, '关闭 (Esc)'),
+            ]),
+            el('div', { className: 'topbar-group' }, [
+              el('select', {
+                value: dialog.format,
+                onChange: e => store.dispatch({ type: 'importText', format: e.target.value }),
+              }, [
+                el('option', { value: 'json', selected: dialog.format === 'json' }, 'JSON'),
+                el('option', { value: 'yaml', selected: dialog.format === 'yaml' }, 'YAML（严格子集）'),
+              ]),
+              el('input', {
+                type: 'file',
+                accept: '.json,.yaml,.yml,text/plain',
+                onChange: e => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const fmt = /\.ya?ml$/i.test(file.name) ? 'yaml' : 'json';
+                    store.dispatch({ type: 'previewImport', input: String(reader.result ?? ''), format: fmt });
+                  };
+                  reader.readAsText(file, 'utf-8');
+                },
+              }),
+            ]),
+            el('textarea', {
+              className: 'code-input',
+              placeholder: '粘贴蓝图 JSON 或 YAML（限制 512 KiB，拒绝重复键、别名与可执行正文）',
+              value: dialog.input,
+              onInput: e => store.dispatch({ type: 'importText', input: e.target.value }),
+            }),
+            result ? (result.ok
+              ? (result.readOnly
+                ? el('div', { className: 'panel-block' }, [
+                    el('h3', {}, `高版本蓝图（v${result.version}）仅只读查看`),
+                    el('span', { className: 'muted' }, '当前仅支持导入 schemaVersion: 1 蓝图。'),
+                  ])
+                : el('div', { className: 'panel-block' }, [
+                    el('h3', {}, '导入预览通过'),
+                    el('div', { className: 'muted' }, `模型节点 ${result.taskCount} 个 · 泳道 ${result.laneCount} 路`),
+                    el('ul', { className: 'detail-list' }, result.permissionChanges.map(p => el('li', { className: 'warn' }, p))),
+                    ...result.missingCapabilities.map(m => el('span', { className: 'pill danger' }, m)),
+                  ]))
+              : el('div', { className: 'panel-block' }, [
+                  el('h3', { style: 'color:#ffb8b8' }, `导入校验失败（第 ${result.error.line} 行，第 ${result.error.column} 列）`),
+                  el('div', { className: 'muted' }, result.error.message),
+                ])
+            ) : null,
+            el('div', { className: 'wizard-foot' }, [
+              el('button', { onClick: () => store.dispatch({ type: 'previewImport' }) }, '预览校验'),
+              el('button', {
+                className: 'primary',
+                disabled: !(result?.ok && !result.readOnly),
+                onClick: () => store.dispatch({ type: 'confirmImport' }),
+              }, '确认导入为草稿'),
+            ]),
+          ]),
+        ]);
+      }
+
+      function renderPresetModal(state, project) {
+        const preset = project.presets.find(p => same(p, state.preset));
+        if (!preset) return null;
+        return el('div', { className: 'modal-backdrop', role: 'dialog', 'aria-modal': 'true' }, [
+          el('div', { className: 'modal' }, [
+            el('div', { className: 'modal-head' }, [
+              el('h2', {}, `采纳角色预设：${preset.name}（v${preset.revision}）`),
+              el('button', { onClick: () => store.dispatch({ type: 'escape' }) }, '取消'),
+            ]),
+            el('div', { className: 'panel-block' }, [
+              el('div', {}, `目标：${preset.goal}`),
+              el('div', {}, `验收：${preset.acceptance.join('；')}`),
+              el('div', {}, `提示模板：${preset.promptTemplate}`),
+              el('div', { className: 'mono muted' }, `预算：${JSON.stringify(preset.budgetPolicy)}`),
+            ]),
+            el('div', { className: 'wizard-foot' }, [
+              el('button', {
+                onClick: () => store.dispatch({ type: 'applyPreset', fields: ['promptTemplate', 'budgetPolicy'] }),
+              }, '仅应用模板与预算'),
+              el('button', {
+                className: 'primary',
+                onClick: () => store.dispatch({ type: 'applyPreset', fields: ['goal', 'acceptance', 'promptTemplate', 'budgetPolicy'] }),
+              }, '全部采纳并重检范围'),
+            ]),
+          ]),
+        ]);
+      }
+
+      function render() {
+        const state = store.getState();
+        const vm = selectWorkbench(state);
+        const project = currentProject(state);
+        const draft = currentDraft(state);
+
+        root.replaceChildren(
+          renderTopbar(state, vm, project),
+          el('div', { className: 'notice', role: 'status' }, state.notice || ''),
+          el('div', { className: 'workspace' }, [
+            renderSidebar(state, project),
+            el('main', { className: 'main' }, draft ? renderWizard(state, project, draft) : renderCatalog(state, project)),
+            renderInspector(state, vm, project, draft),
+          ]),
+          state.importDialog ? renderImportModal(state.importDialog) : null,
+          state.preset ? renderPresetModal(state, project) : null
+        );
+      }
+
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          store.dispatch({ type: 'escape' });
+        }
+      });
+
+      store.subscribe(render);
+      render();
+    })();
+  </script>
+</body>
+</html>

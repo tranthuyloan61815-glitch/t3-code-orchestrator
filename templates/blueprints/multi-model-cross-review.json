@@ -1,0 +1,352 @@
+{
+  "schemaVersion": 1,
+  "id": "cross-model-review",
+  "name": "多模型交叉审查",
+  "description": "面向同一基线并发执行 3 个不同模型的只读 Reviewer 节点，汇合全部审查证据与分歧后交由人工裁决门处理，不包含任何可写 Worker 节点。",
+  "tags": ["交叉审查", "只读", "多模型", "通用策略", "人工裁决"],
+  "variables": {
+    "targetSummary": { "type": "string", "required": true, "label": "审查对象摘要" },
+    "baselineRef": { "type": "string", "required": true, "label": "对比基线引用" },
+    "focus": { "type": "string", "required": true, "label": "审查关注重点" }
+  },
+  "supervisor": {
+    "providerInstanceId": "antigravity",
+    "model": "gemini-pro-orchestrator-neon",
+    "options": {}
+  },
+  "guardrails": {
+    "profile": "general",
+    "maxParallelism": 3,
+    "serialGates": ["CHECK", "SMOKE", "COMMIT"],
+    "redaction": {
+      "layer1": true,
+      "layer2": true,
+      "layer3": true,
+      "mode": "block-locally"
+    },
+    "maxFixRounds": 2,
+    "circuitBreaker": {
+      "failureThreshold": 1,
+      "freezeReservations": true,
+      "pauseSchedule": true,
+      "cancelInFlight": true,
+      "reset": "manual-new-cycle"
+    },
+    "watchdog": {
+      "enabled": true,
+      "everyMs": 60000
+    }
+  },
+  "canvas": {
+    "viewport": { "x": 20, "y": 40, "zoom": 0.55 },
+    "groups": [
+      {
+        "id": "baseline",
+        "name": "基线与范围确认",
+        "position": { "x": 24, "y": 140 },
+        "width": 760,
+        "height": 280,
+        "collapsed": false
+      },
+      {
+        "id": "reviewers",
+        "name": "多模型只读交叉审查",
+        "position": { "x": 824, "y": 24 },
+        "width": 320,
+        "height": 500,
+        "collapsed": false
+      },
+      {
+        "id": "arbitration",
+        "name": "汇合与人工裁决",
+        "position": { "x": 1184, "y": 100 },
+        "width": 820,
+        "height": 380,
+        "collapsed": false
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "type": "Trigger",
+      "name": "手动发起审查",
+      "groupId": "baseline",
+      "position": { "x": 56, "y": 220 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "type": "manual" }
+    },
+    {
+      "id": "scope-plan",
+      "type": "Planner",
+      "name": "固化只读审查范围",
+      "groupId": "baseline",
+      "position": { "x": 304, "y": 220 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/src/module.ts",
+        "mock-placeholder/tests/module.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "antigravity",
+      "model": "gemini-pro-orchestrator-neon",
+      "options": {},
+      "promptTemplate": "审查对象：{{targetSummary}}。基线：{{baselineRef}}。关注重点：{{focus}}。只读梳理待审查文件边界、关键风险点与核对清单，严禁修改文件或派发写入任务。",
+      "budgetPolicy": { "calls": 6, "assistantTurns": 6, "inputTokens": 20000, "timeoutMs": 180000 },
+      "params": { "output": "scope-review", "maxTasks": 3 }
+    },
+    {
+      "id": "fanout-review",
+      "type": "FanOut",
+      "name": "并发分流至 3 个审查模型",
+      "groupId": "baseline",
+      "position": { "x": 552, "y": 220 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "joinId": "join-review", "limit": 3 }
+    },
+    {
+      "id": "review-gemini",
+      "type": "Reviewer",
+      "name": "Gemini 视角：架构与正确性",
+      "groupId": "reviewers",
+      "position": { "x": 856, "y": 80 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/src/module.ts",
+        "mock-placeholder/tests/module.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "antigravity",
+      "model": "gemini-4-carbon",
+      "options": {},
+      "promptTemplate": "审查对象：{{targetSummary}}。基线：{{baselineRef}}。重点：{{focus}}。以只读方式审查逻辑正确性、模块边界与架构一致性，逐条列出证据、风险等级与分歧点，严禁写入。",
+      "budgetPolicy": { "calls": 10, "assistantTurns": 10, "inputTokens": 50000, "timeoutMs": 300000 },
+      "params": {
+        "reviewOf": ["scope-plan"],
+        "criteria": ["核心逻辑与基线契约保持一致。", "明确标出架构边界风险与可复现证据。"],
+        "blocking": true
+      }
+    },
+    {
+      "id": "review-claude",
+      "type": "Reviewer",
+      "name": "Claude 视角：安全与边界条件",
+      "groupId": "reviewers",
+      "position": { "x": 856, "y": 220 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/src/module.ts",
+        "mock-placeholder/tests/module.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "antigravity",
+      "model": "claude-opus-5-5",
+      "options": {},
+      "promptTemplate": "审查对象：{{targetSummary}}。基线：{{baselineRef}}。重点：{{focus}}。以只读方式排查安全风险、异常路径、权限边界与失败处理遗漏，输出问题计数与证据，严禁写入。",
+      "budgetPolicy": { "calls": 10, "assistantTurns": 10, "inputTokens": 50000, "timeoutMs": 300000 },
+      "params": {
+        "reviewOf": ["scope-plan"],
+        "criteria": ["识别安全隐患与未受控的故障路径。", "核验异常与边界条件是否均有明确阻断。"],
+        "blocking": true
+      }
+    },
+    {
+      "id": "review-deepseek",
+      "type": "Reviewer",
+      "name": "DeepSeek 视角：契约与测试覆盖",
+      "groupId": "reviewers",
+      "position": { "x": 856, "y": 360 },
+      "isolation": "shared",
+      "readScope": [
+        "mock-placeholder/spec/contracts.ts",
+        "mock-placeholder/src/module.ts",
+        "mock-placeholder/tests/module.test.ts"
+      ],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "non-pirten" },
+      "providerInstanceId": "acpRegistry_dsh",
+      "model": "DeepSeek-V4-Pro",
+      "options": {},
+      "promptTemplate": "审查对象：{{targetSummary}}。基线：{{baselineRef}}。重点：{{focus}}。以只读方式复核接口契约合规性、可维护性与测试覆盖缺口，保留与其他模型的潜在分歧，严禁写入。",
+      "budgetPolicy": { "calls": 10, "assistantTurns": 10, "inputTokens": 50000, "timeoutMs": 300000 },
+      "params": {
+        "reviewOf": ["scope-plan"],
+        "criteria": ["接口与契约约束无遗漏或漂移。", "指出测试盲区并给出对应断言建议。"],
+        "blocking": true
+      }
+    },
+    {
+      "id": "join-review",
+      "type": "Join",
+      "name": "汇合 3 份审查证据",
+      "groupId": "arbitration",
+      "position": { "x": 1216, "y": 220 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "fanOutId": "fanout-review", "waitFor": "all-selected" }
+    },
+    {
+      "id": "decide",
+      "type": "HumanApproval",
+      "name": "人工裁决分歧并放行",
+      "groupId": "arbitration",
+      "position": { "x": 1464, "y": 220 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": { "action": "continue", "timeoutMs": 1800000, "onTimeout": "deny" }
+    },
+    {
+      "id": "notify-approved",
+      "type": "Notifier",
+      "name": "通知审查通过",
+      "groupId": "arbitration",
+      "position": { "x": 1712, "y": 150 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": {
+        "channelRef": { "id": "mock-placeholder.local-inbox", "version": 1 },
+        "event": "completion",
+        "summaryOnly": true
+      }
+    },
+    {
+      "id": "notify-rejected",
+      "type": "Notifier",
+      "name": "通知退回处理",
+      "groupId": "arbitration",
+      "position": { "x": 1712, "y": 290 },
+      "isolation": "shared",
+      "readScope": [],
+      "writeScope": [],
+      "retryPolicy": { "onEngineeringFailure": "stop", "maxCorrections": 0, "automationRetries": 0 },
+      "pirtenGuard": { "mode": "control" },
+      "params": {
+        "channelRef": { "id": "mock-placeholder.local-inbox", "version": 1 },
+        "event": "handoff",
+        "summaryOnly": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-to-scope-plan",
+      "source": "start",
+      "target": "scope-plan",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "scope-plan-to-fanout",
+      "source": "scope-plan",
+      "target": "fanout-review",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-gemini",
+      "source": "fanout-review",
+      "target": "review-gemini",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-claude",
+      "source": "fanout-review",
+      "target": "review-claude",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "fanout-to-deepseek",
+      "source": "fanout-review",
+      "target": "review-deepseek",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "gemini-to-join",
+      "source": "review-gemini",
+      "target": "join-review",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "claude-to-join",
+      "source": "review-claude",
+      "target": "join-review",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "deepseek-to-join",
+      "source": "review-deepseek",
+      "target": "join-review",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "join-to-decide",
+      "source": "join-review",
+      "target": "decide",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "always" }
+    },
+    {
+      "id": "decide-to-approved",
+      "source": "decide",
+      "target": "notify-approved",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": {
+        "op": "all",
+        "tests": [{ "left": { "nodeId": "decide", "field": "approved" }, "op": "eq", "right": true }]
+      },
+      "label": "人工裁决通过"
+    },
+    {
+      "id": "decide-to-rejected",
+      "source": "decide",
+      "target": "notify-rejected",
+      "sourceHandle": "out",
+      "targetHandle": "in",
+      "condition": { "op": "otherwise" },
+      "label": "人工驳回或超时"
+    }
+  ]
+}
